@@ -2,6 +2,13 @@
 setlocal
 cd /d "%~dp0"
 echo ClipForge CLIENT - install local dependencies (Internet required)
+for %%F in (server.py index.html version.json edition_ui.js edition_config.py export_engine.py release_security.py updater.py presets.js) do (
+ if not exist "%%F" (
+  echo Missing %%F. Extract the WHOLE Windows CLIENT ZIP to a folder first.
+  pause
+  exit /b 1
+ )
+)
 if exist ".venv\Scripts\python.exe" goto deps
 py -3.12 -c "import sys" >nul 2>&1
 if not errorlevel 1 (
@@ -24,7 +31,12 @@ python -m venv .venv
 :checked
 if errorlevel 1 goto failed
 :deps
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements-client.txt
+if exist "requirements-client.txt" (
+ ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements-client.txt
+) else (
+ echo requirements-client.txt not found. Installing the bundled dependency list.
+ ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check numpy imageio-ffmpeg cryptography "yt-dlp[default]" opencv-python
+)
 if errorlevel 1 goto failed
 ".venv\Scripts\python.exe" -c "import cryptography,numpy,imageio_ffmpeg,yt_dlp,cv2;print('Dependencies OK');print(imageio_ffmpeg.get_ffmpeg_exe())"
 if errorlevel 1 goto failed

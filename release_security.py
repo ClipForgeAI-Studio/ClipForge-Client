@@ -133,7 +133,7 @@ def license_status(profile):
         c=check_license(json.loads((profile/'license.json').read_text('utf8')),public,machine)
         return {'edition':edition,'active':True,'machine':machine,'customer':c['customer'],'expires':c['expires']}
     except Exception as e:
-        return {'edition':edition,'active':False,'machine':machine,'error':'Требуется действующая лицензия CLIENT' if isinstance(e,OSError) else str(e)}
+        return {'edition':edition,'active':False,'machine':machine,'error':'Лицензия не активирована. Введите ключ CF-…' if isinstance(e,OSError) else str(e)}
 def activate(profile,doc):
     edition,public,_=identity()
     if edition!='CLIENT':raise ValueError('OWNER не требует лицензии')
@@ -346,9 +346,12 @@ def _cloud_request(profile,code):
     if claims['expires']-claims['issued']>86400:raise ValueError('Неверный срок облачной лицензии')
     return doc
 def cloud_activate(profile,code):
+    code=code.strip()
+    if not re.fullmatch(r'CF-[0-9a-f]{64}',code,re.I):raise ValueError('Введите полный код CF-')
+    code='CF-'+code[3:].lower()
     with _cloud_lock:
-        doc=_cloud_request(profile,code.strip())
-        _write_cloud_code(profile,code.strip())
+        doc=_cloud_request(profile,code)
+        _write_cloud_code(profile,code)
         atomic(profile/'cloud-lease.json',canonical(doc))
         (profile/'cloud-last-lease.json').unlink(missing_ok=True)
         return license_status(profile)
