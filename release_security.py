@@ -117,8 +117,17 @@ def license_status(profile):
     machine=''
     try:
         c=_cloud_claims(profile)
-        return {'edition':edition,'active':True,'machine':machine_id(),'customer':c['customer'],'expires':c['expires'],'license_expires':c.get('license_expires'),'source':'cloud'}
+        return {'edition':edition,'active':True,'machine':machine_id(),'customer':c['customer'],'expires':c['expires'],'license_expires':c.get('license_expires'),'license_id':c['id'],'has_cloud_code':_cloud_code_path(profile).is_file(),'source':'cloud'}
     except Exception:pass
+    if _cloud_code_path(profile).is_file():
+        status={'edition':edition,'active':False,'source':'cloud','has_cloud_code':True,'error':'Требуется онлайн-проверка лицензии CLIENT'}
+        try:status['machine']=machine_id()
+        except Exception:status['machine']=''
+        last=_last_cloud_term(profile)
+        if last:
+            status.update(last_known_expires=last['license_expires'],license_id=last['id'])
+            if last['license_expires']<=int(time.time()):status['error']='Последний подтверждённый срок лицензии истёк. Продлите или проверьте ключ.'
+        return status
     try:
         machine=machine_id()
         c=check_license(json.loads((profile/'license.json').read_text('utf8')),public,machine)
@@ -290,6 +299,31 @@ def _read_cloud_code(profile):
 def _cloud_claims(profile):
     _,key=cloud_config()
     return check_license(json.loads((profile/'cloud-lease.json').read_text('utf8')),key,machine_id())
+def _last_cloud_term(profile):
+    """Display-only signed metadata; never used by authorization."""
+    try:
+        _,key=cloud_config();machine=machine_id()
+        for name in ('cloud-lease.json','cloud-last-lease.json'):
+            try:
+                c=verify(json.loads((profile/name).read_text('utf8')),key)
+                if (c.get('type')=='license' and c.get('edition')=='CLIENT' and c.get('schema')==1
+                    and c.get('machine')==machine and isinstance(c.get('id'),str)
+                    and all(type(c.get(k)) is int for k in ('issued','expires','license_expires'))
+                    and c['issued']<c['expires']<=c['license_expires'] and c['expires']-c['issued']<=86400):
+                    return c
+            except Exception:pass
+    except Exception:pass
+    return None
+def copy_cloud_key(profile):
+    """Explicit local Windows clipboard action; never return the bearer key to HTTP."""
+    if os.name!='nt':raise ValueError('Копирование ключа поддерживается на Windows')
+    import subprocess
+    with _cloud_lock:
+        code=_read_cloud_code(profile)
+        if not re.fullmatch(r'CF-[0-9a-f]{64}',code):raise ValueError('Сохранённый ключ недоступен')
+        try:subprocess.run(['clip.exe'],input=code.encode('ascii'),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5,check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        except Exception:raise ValueError('Не удалось скопировать ключ') from None
+    return {'ok':True}
 def _cloud_request(profile,code):
     from urllib.request import Request,build_opener,HTTPRedirectHandler
     from urllib.error import HTTPError,URLError
@@ -316,6 +350,7 @@ def cloud_activate(profile,code):
         doc=_cloud_request(profile,code.strip())
         _write_cloud_code(profile,code.strip())
         atomic(profile/'cloud-lease.json',canonical(doc))
+        (profile/'cloud-last-lease.json').unlink(missing_ok=True)
         return license_status(profile)
 def cloud_refresh(profile):
     with _cloud_lock:
@@ -323,9 +358,14 @@ def cloud_refresh(profile):
         except OSError:raise ValueError('Вначале введите код облачной лицензии') from None
         try:doc=_cloud_request(profile,code)
         except PermissionError:
-            (profile/'cloud-lease.json').unlink(missing_ok=True)
+            lease=profile/'cloud-lease.json'
+            if lease.is_file():
+                try:atomic(profile/'cloud-last-lease.json',lease.read_bytes())
+                except OSError:pass
+            lease.unlink(missing_ok=True)
             raise ValueError('Облачная лицензия больше не действует') from None
         atomic(profile/'cloud-lease.json',canonical(doc))
+        (profile/'cloud-last-lease.json').unlink(missing_ok=True)
         return license_status(profile)
 def cloud_renew_loop(profile,stop):
     while not stop.is_set():

@@ -27,21 +27,21 @@ def update(target):
     print('Existing CLIENT:',target);print('Version:',old['version'],'->',new['version'])
     if input('All exports stopped and CLIENT server closed? Type YES: ').strip().upper()!='YES':raise ValueError('Cancelled.')
     names=(*managed,*runtime,'version.json')
-    backup=Path(tempfile.mkdtemp(prefix='cf641_backup_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_',dir=target))
+    backup=Path(tempfile.mkdtemp(prefix='cf642_backup_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_',dir=target))
     for f in names:
         if (target/f).is_file():shutil.copy2(target/f,backup/f)
     changed=[]
     try:
         for f in names:
             changed.append(f)
-            tmp=target/('.cf641-'+f+'.tmp')
+            tmp=target/('.cf642-'+f+'.tmp')
             shutil.copy2(source/f,tmp);os.replace(tmp,target/f)
         if any(digest(target/f)!=new['files'][f] for f in managed):raise RuntimeError('Verification failed')
     except BaseException:
         for f in changed:
             if (backup/f).exists():shutil.copy2(backup/f,target/f)
             else:(target/f).unlink(missing_ok=True)
-            (target/('.cf641-'+f+'.tmp')).unlink(missing_ok=True)
+            (target/('.cf642-'+f+'.tmp')).unlink(missing_ok=True)
         raise
     print('Updated successfully. Backup:',backup)
     print('Start START_CLIENT.bat in the existing CLIENT folder.')

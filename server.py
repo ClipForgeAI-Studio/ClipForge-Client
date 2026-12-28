@@ -2936,6 +2936,9 @@ class Handler(SimpleHTTPRequestHandler):
             if path=='/api/license/activate':return self.reply(200,release.activate(ALPHA_PROFILE,data))
             if path=='/api/license/cloud/activate':return self.reply(200,release.cloud_activate(ALPHA_PROFILE,str(data.get('code',''))))
             if path=='/api/license/cloud/refresh':return self.reply(200,release.cloud_refresh(ALPHA_PROFILE))
+            if path=='/api/license/cloud/copy':
+                if EDITION!='CLIENT' or not self.origin_ok(False) or data.get('confirm') is not True:return self.reply(403,{'error':'Подтвердите копирование на локальном ПК'})
+                return self.reply(200,release.copy_cloud_key(ALPHA_PROFILE))
             if path=='/api/connection/config':
                 host=str(data.get('host','')).strip();peer=str(data.get('peer','')).strip()
                 if bool(host)!=bool(peer) or (host and (not tail_ip(host) or not tail_ip(peer) or host==peer)):raise ValueError('Укажите два разных IPv4-адреса Tailscale')

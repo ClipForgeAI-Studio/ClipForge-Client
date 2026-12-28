@@ -1,3 +1,5 @@
+function licenseDaysLeft(expires,now=Date.now()/1000){return Number.isFinite(expires)&&expires>0?Math.max(0,Math.ceil((expires-now)/86400)):null;}
+function licenseReminderTier(days){return days===null||days>7?null:days===0?0:days<=1?1:days<=3?3:7;}
 function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.source==='cloud')return l.license_expires?'Лицензия до '+d(l.license_expires)+' · автономно до '+d(l.expires):'Автономное разрешение до '+d(l.expires);return l.expires?'Активна до '+d(l.expires):'Активна';}
 (() => {
   const $=id=>document.getElementById(id);
@@ -7,7 +9,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
   /* Compact, independently anchored 4.8.8-style updater. */
   #cfUpdateDock[hidden],#cfUpdateBody[hidden],#cfUpdateBody [hidden]{display:none!important}
   #cfUpdateDock{position:relative;margin-inline-start:auto;flex:0 0 auto;max-width:100%;min-width:0}
-  #cfUpdateToggle,#cf51Toggle{white-space:nowrap;box-sizing:border-box;height:30px;min-height:30px;line-height:18px;font-size:11px;padding:5px 10px;border-radius:7px;border:1px solid var(--studio-edge,#343740);background:var(--studio-track,#252832);color:var(--studio-ink,#e5e7eb)}
+  #cfUpdateToggle,#cf51Toggle,#cfLicenseBadge{white-space:nowrap;box-sizing:border-box;height:30px;min-height:30px;line-height:18px;font-size:11px;padding:5px 10px;border-radius:7px;border:1px solid var(--studio-edge,#343740);background:var(--studio-track,#252832);color:var(--studio-ink,#e5e7eb)}
   #cfUpdateToggle[data-available="true"]{border-color:var(--studio-accent,#aaa5ff)}
   .cf-update-dock #cfUpdateBody{position:absolute;bottom:calc(100% + 10px);right:0;width:min(340px,calc(100vw - 24px));max-height:calc(100dvh - var(--cf-footer-height,42px) - 24px);overflow:auto;box-sizing:border-box;padding:14px;display:grid;gap:8px;z-index:91;border:1px solid var(--studio-edge,#343740);border-radius:12px;background:var(--studio-panel,#1a1c22);color:var(--studio-ink,#f1f5f9);box-shadow:0 8px 30px #0005;font-size:12px}
   #cfUpdateBody p{margin:0;line-height:1.45;overflow-wrap:anywhere}
@@ -34,6 +36,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
   #cf51Panel .cf51-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
   #cfStoreLink{display:block;text-align:center;border:1px solid var(--border,#38404d);border-radius:8px;padding:10px;text-decoration:none;margin:8px 0}#cfStoreLink[hidden]{display:none}
   #cf51Status,#cf51LicenseInfo,#cf51PhoneInfo,#cf51ReleaseInfo{overflow-wrap:anywhere;line-height:1.4}
+  #cfLicenseBadge[data-warn="true"],#cfLicenseCountdown[data-warn="true"]{color:#e5a73c}#cfLicenseBadge[hidden]{display:none!important}#cf51LicenseInfo,#cfLicenseCountdown{word-break:normal}
   #cf51Status{color:var(--studio-accent,#aaa5ff)}
   #cf55StorageFields{display:grid;gap:12px}
   #cf55StorageFields .cf55-field{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center}
@@ -56,7 +59,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
   @media(max-width:640px){#cf51Panel button,#cf51Panel input{min-height:44px;font-size:16px}}
   `;document.head.append(styles);
   const footer=document.querySelector('.cf-studio-footer')||document.querySelector('header')||document.body;
-  const toggle=document.createElement('button');toggle.id='cf51Toggle';toggle.type='button';toggle.textContent='ClipForge 5.1';toggle.setAttribute('aria-expanded','false');footer.append(toggle);
+  const toggle=document.createElement('button');toggle.id='cf51Toggle';toggle.type='button';toggle.textContent='ClipForge 5.1';toggle.setAttribute('aria-expanded','false');footer.append(toggle);const licenseBadge=document.createElement('button');licenseBadge.id='cfLicenseBadge';licenseBadge.type='button';licenseBadge.hidden=true;footer.insertBefore(licenseBadge,toggle);licenseBadge.onclick=()=>{if(panel.hidden)toggle.click();else $('cf51LicenseSection').scrollIntoView({block:'center'});};
   const updateDock=document.createElement('div');updateDock.id='cfUpdateDock';updateDock.className='cf-update-dock';updateDock.hidden=true;
   const updateToggle=document.createElement('button');updateToggle.id='cfUpdateToggle';updateToggle.type='button';updateToggle.textContent='ClipForge · обновления';updateToggle.setAttribute('aria-expanded','false');updateToggle.setAttribute('aria-controls','cfUpdateBody');updateDock.append(updateToggle);
   const updateBody=document.createElement('div');updateBody.id='cfUpdateBody';updateBody.hidden=true;updateBody.setAttribute('aria-label','Обновления ClipForge');
@@ -75,7 +78,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
     </div></details>`;updateDock.append(updateBody);footer.append(updateDock);
   const panel=document.createElement('aside');panel.id='cf51Panel';panel.hidden=true;panel.setAttribute('aria-label','ClipForge — версия и подключение');
   panel.innerHTML=`<div class="cf51-row"><h3 id="cf51Heading">ClipForge</h3><button type="button" id="cf51Close">Закрыть</button></div>
-    <section id="cf51LicenseSection" hidden><strong>Лицензия CLIENT</strong><div id="cf51LicenseInfo"></div><p>Один ключ · 1 ПК + 1 Android</p><a id="cfStoreLink" hidden target="_blank" rel="noopener noreferrer" class="cf51-primary">Получить лицензию</a><label>Код компьютера<input id="cf51Machine" readonly></label><button id="cf51Copy" type="button">Копировать / выделить код</button><label>Код лицензии<input id="cfCloudCode" autocomplete="off" type="password" placeholder="Код после покупки"></label><div class="cf51-row"><button id="cfCloudActivate" class="cf51-primary" type="button">Активировать код</button><button id="cfCloudRefresh" type="button">Проверить лицензию</button></div><label>Файл лицензии (.json)<input id="cf51LicenseFile" type="file" accept=".json,application/json"></label><button class="cf51-primary" id="cf51Activate" type="button">Активировать</button></section>
+    <section id="cf51LicenseSection" hidden><strong>Лицензия CLIENT</strong><div id="cf51LicenseInfo"></div><div id="cfLicenseCountdown" role="status"></div><p>Один ключ · 1 ПК + 1 Android</p><a id="cfStoreLink" hidden target="_blank" rel="noopener noreferrer" class="cf51-primary">Получить лицензию</a><a id="cfRenewLink" hidden target="_blank" rel="noopener noreferrer" class="cf51-primary">Продлить лицензию</a><button id="cfCopyLicense" hidden type="button">Копировать сохранённый ключ</button><label>Код компьютера<input id="cf51Machine" readonly></label><button id="cf51Copy" type="button">Копировать / выделить код</button><label>Код лицензии<input id="cfCloudCode" autocomplete="off" type="password" placeholder="Код после покупки"></label><div class="cf51-row"><button id="cfCloudActivate" class="cf51-primary" type="button">Активировать код</button><button id="cfCloudRefresh" type="button">Проверить лицензию</button></div><label>Файл лицензии (.json)<input id="cf51LicenseFile" type="file" accept=".json,application/json"></label><button class="cf51-primary" id="cf51Activate" type="button">Активировать</button></section>
     <section id="cf51PhoneSection" hidden><strong>Подключение телефона</strong><div id="cf51PhoneInfo"></div><label>IPv4 Tailscale этого ПК<input id="cf51Host" placeholder="100.x.x.x" inputmode="decimal"></label><label>IPv4 Tailscale телефона<input id="cf51Peer" placeholder="100.x.x.x" inputmode="decimal"></label><div class="cf51-row"><button id="cf51Pair" class="cf51-primary" type="button">Сохранить</button><button id="cf51Unpair" type="button">Отключить</button></div></section>
     <section id="cf51UpdateSection" hidden><strong>Обновления</strong><div id="cf51ReleaseInfo"></div><label>Пакет своей редакции (.zip)<input id="cf51UpdateFile" type="file" accept=".zip,application/zip"></label><button id="cf51Stage" type="button">Проверить пакет</button><button id="cf51Apply" class="cf51-primary" type="button" disabled>Установить при следующем запуске</button><label>HTTPS-каталог подписанных релизов (необязательно)<input id="cf51Feed" type="url" placeholder="https://…/releases/latest/download"></label><button id="cf51SaveFeed" type="button">Сохранить канал автообновления</button></section>
     <section id="cf55Storage" hidden><strong>Папки сохранения</strong>
@@ -187,15 +190,42 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
     const data=await response.json();if(!response.ok)throw Error(data.error||('HTTP '+response.status));return data;
   }
   const msg=s=>$('cf51Status').textContent=s;
+  let licenseBusy=false,noticeMemory={};
+  function licenseLinks(){
+    const purchase=$('cfStoreLink'),renew=$('cfRenewLink');purchase.hidden=renew.hidden=true;
+    try{const u=new URL(info.store_url);if(info.edition==='CLIENT'&&u.protocol==='https:'&&!u.username&&!u.password){purchase.href=u.origin+'/#plans';renew.href=u.origin+'/#renewal';purchase.hidden=renew.hidden=false}}catch{}
+  }
+  function renderLicense(l){
+    if(l?.edition!=='CLIENT'||!local)return;
+    const known=l.source==='cloud'?(l.active?l.license_expires:l.last_known_expires):null,days=licenseDaysLeft(known);
+    $('cf51Machine').value=l.machine||'';$('cf51LicenseInfo').textContent=l.active?formatLicense(l):(l.error||'Не активирована');
+    const countdown=$('cfLicenseCountdown');countdown.dataset.warn=String(days!==null&&days<=7);
+    countdown.textContent=days===null?'':l.active?(days===0?'Срок истёк':'Осталось дней: '+days):'Последний подтверждённый срок: '+new Date(known*1000).toLocaleString();
+    $('cfCopyLicense').hidden=!l.has_cloud_code;
+    licenseBadge.hidden=false;licenseBadge.dataset.warn=String(!l.active||days!==null&&days<=7);
+    licenseBadge.textContent=l.active?(days===null?'Лицензия активна':'Лицензия · '+days+' дн.'):days===0?'Лицензия · срок истёк':'Лицензия · проверить';
+    const tier=licenseReminderTier(days);
+    if(tier!==null&&(l.active||days===0)&&l.license_id&&window.cf44Notify){
+      const key=l.license_id+':'+known;let state=noticeMemory;
+      try{state=JSON.parse(localStorage.getItem('cf642-license-reminders')||'{}')||{}}catch{}
+      if(state.key!==key||typeof state.tier!=='number'||tier<state.tier){
+        window.cf44Notify(tier===0?'Последний подтверждённый срок лицензии истёк. Откройте настройки для продления.':'Лицензия CLIENT: осталось '+days+' дн. Продлите её в настройках.','info');
+        noticeMemory={key,tier};try{localStorage.setItem('cf642-license-reminders',JSON.stringify(noticeMemory))}catch{}
+      }
+    }
+  }
+  async function pollLicense(){if(!local||info?.edition!=='CLIENT'||licenseBusy)return;licenseBusy=true;try{licenseLinks();renderLicense(await api('/api/license/status'));}catch{}finally{licenseBusy=false;}}
+  setInterval(pollLicense,60000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollLicense()});
   async function refresh(){
-    info=await api('/api/edition');const purchase=$('cfStoreLink');purchase.hidden=true;try{const u=new URL(info.store_url);if(info.edition==='CLIENT'&&u.protocol==='https:'&&!u.username&&!u.password){purchase.href=u.origin+'/#plans';purchase.hidden=false}}catch(e){}
+    info=await api('/api/edition');licenseLinks();
     toggle.textContent='ClipForge '+info.edition+' '+info.version;$('cf51Heading').textContent=toggle.textContent;
     if(!local){msg(info.licensed===false?'Активируйте CLIENT на компьютере.':'Подключено к компьютеру');return;}
     if(info.site){
       toggle.textContent='Настройки · '+info.version;$('cf51Heading').textContent='Настройки студии';
       $('cf51PhoneSection').hidden=false;$('cf51UpdateSection').hidden=true;
       $('cf51LicenseSection').hidden=info.edition!=='CLIENT';
-      if(info.edition==='CLIENT'){const l=await api('/api/license/status');$('cf51Machine').value=l.machine||'';$('cf51LicenseInfo').textContent=l.active?formatLicense(l):l.error||'Лицензия не активирована';}
+      if(info.edition==='CLIENT')renderLicense(await api('/api/license/status'));
       await Promise.all([refreshStorage(),refreshDiagnostics(),refreshEncoding()]);
       const phone=await api('/api/connection/status');
       $('cf51Host').value=phone.host;$('cf51Peer').value=phone.peer;
@@ -211,8 +241,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
     $('cf51PhoneInfo').textContent=(phone.active?'● Подключение разрешено: ':phone.host?'○ Нужен перезапуск: ':'○ Не подключено')+(phone.host?'http://'+phone.host+':'+phone.port:'')+(phone.error?' · '+phone.error:'');
     $('cf51ReleaseInfo').textContent=release.pending?'Проверен пакет '+release.pending+(release.busy?' · Есть активные задачи':''): 'Установлена версия '+release.version;
     $('cf51Apply').disabled=!release.pending||release.busy;$('cf51Feed').value=release.feed||'';
-    $('cf51Machine').value=license.machine||'';
-    $('cf51LicenseInfo').textContent=license.active?formatLicense(license):(license.error||'Не активирована');
+    renderLicense(license);
   }
   function task(fn){return async()=>{if(busy)return;busy=true;try{await fn();}catch(e){msg(e.message||String(e));}finally{busy=false;}}}
   let siteCandidate=null,siteStatus=null,sitePolling=false,siteBusy=false,siteTouched=false;
@@ -328,8 +357,9 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
   $('cf51Close').onclick=closePanel;
   $('cf51Copy').onclick=()=>{$('cf51Machine').focus();$('cf51Machine').select();try{document.execCommand('copy');}catch(_){}};
   $('cf51Activate').onclick=task(async()=>{const f=$('cf51LicenseFile').files[0];if(!f||f.size>65536)throw Error('Выберите файл лицензии');await api('/api/license/activate',JSON.parse(await f.text()));await refresh();msg('Лицензия принята');});
-  $('cfCloudActivate').onclick=task(async()=>{const code=$('cfCloudCode').value.trim();if(!code)throw Error('Введите код лицензии');const result=await api('/api/license/cloud/activate',{code});if(!result.active)throw Error(result.error||'Лицензия не активирована');$('cf51LicenseInfo').textContent=formatLicense(result);$('cfCloudCode').value='';await refresh();msg('Лицензия активирована');});
-  $('cfCloudRefresh').onclick=task(async()=>{await api('/api/license/cloud/refresh',{});await refresh();msg('Лицензия проверена');});
+  $('cfCloudActivate').onclick=task(async()=>{const code=$('cfCloudCode').value.trim();if(!code)throw Error('Введите код лицензии');const result=await api('/api/license/cloud/activate',{code});if(!result.active)throw Error(result.error||'Лицензия не активирована');renderLicense(result);$('cfCloudCode').value='';await refresh();msg('Лицензия активирована');});
+  $('cfCloudRefresh').onclick=task(async()=>{try{await api('/api/license/cloud/refresh',{});}catch(e){await pollLicense();throw e;}await refresh();msg('Лицензия проверена');});
+  $('cfCopyLicense').onclick=task(async()=>{if(!confirm('Скопировать личный ключ в буфер обмена Windows? Не передавайте его другим.'))return;await api('/api/license/cloud/copy',{confirm:true});msg('Ключ скопирован. Вставьте его на странице продления.');});
   const setPhone=async clear=>{await api('/api/connection/config',{host:clear?'':$('cf51Host').value,peer:clear?'':$('cf51Peer').value});await refresh();msg('Сохранено. Перезапустите ClipForge через трей.');};
   $('cf51Pair').onclick=task(()=>setPhone(false));$('cf51Unpair').onclick=task(()=>setPhone(true));
   $('cf51Stage').onclick=task(async()=>{const f=$('cf51UpdateFile').files[0];if(!f||f.size>100*1024*1024)throw Error('Выберите пакет до 100 МБ');msg('Проверяется подпись…');await api('/api/release/stage',f,true);await refresh();msg('Подпись и файлы проверены');});
@@ -350,6 +380,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
   api('/api/edition').then(x=>{
     info=x;toggle.textContent=x.site?'Настройки · '+x.version:'ClipForge '+x.edition+' '+x.version;
     if(x.site&&local){updateDock.hidden=false;renderSiteState();siteTask(()=>checkSite(true))();}
+    if(x.edition==='CLIENT'&&local){pollLicense();}
     if(x.edition==='CLIENT'&&!x.licensed&&local){panel.hidden=false;toggle.setAttribute('aria-expanded','true');refresh().catch(e=>msg(e.message));}
   }).catch(()=>{});
 
