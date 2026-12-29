@@ -54,8 +54,8 @@ CLIPFORGE CLIENT — ИНСТРУКЦИЯ ДЛЯ WINDOWS
   INSTALL_CLIENT.bat после устранения причины.
 
 Скачать и проверить заказ:
-https://clipforge-license.aleksej-mitelev1488.workers.dev/
+https://clipforge-ai-studio-dp3.pages.dev/
 Официальные выпуски Windows CLIENT:
-https://github.com/aleksejmitelev1488-ops/ClipForge-Client/releases/latest
+https://github.com/ClipForgeAI-Studio/ClipForge-Client/releases/latest
 
 Не удаляйте свой профиль, проекты и экспортированные видео.

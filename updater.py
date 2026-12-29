@@ -29,21 +29,20 @@ def port_at(root):
     except (OSError,ValueError,KeyError,TypeError):pass
     return 8766
 
-LEGACY_REPO='https://github.com/aleksejmitelev1488-ops/ClipForge'
-LEGACY_BRANCH='main'
 BRAND_REPO='https://github.com/ClipForgeAI-Studio/ClipForge'
-LEGACY_CLIENT_REPO='https://github.com/aleksejmitelev1488-ops/ClipForge-Client'
 BRAND_CLIENT_REPO='https://github.com/ClipForgeAI-Studio/ClipForge-Client'
-OWNER_REPOS=(LEGACY_REPO.lower(),BRAND_REPO.lower())
+LEGACY_BRANCH='main'
+# Exact migration fingerprints of the former official repository addresses, not credentials.
+LEGACY_OWNER_FINGERPRINT='c97024845e40c255ffaf4f64d0b7e85fb4c3f025552cfa5395a9ef73159e8515'
+LEGACY_CLIENT_FINGERPRINT='3cb5bdbe3fd94d3d9a1a2be463d5fb4edea2009f42b71bd2e175be80fb89b4af'
 
-def migration_repos(cfg,edition):
-    # Only a known legacy repository on the normal release branch is eligible.
-    # Never change a user's custom source or branch, or follow arbitrary API redirects.
-    previous,new=(LEGACY_CLIENT_REPO,BRAND_CLIENT_REPO) if edition=='CLIENT' else (LEGACY_REPO,BRAND_REPO)
-    if cfg['repo'].lower()==previous.lower() and cfg['branch'] in ('',LEGACY_BRANCH):
-        return [new,cfg['repo']]
-    return [cfg['repo']]
+def repo_fingerprint(repo):return hashlib.sha256(repo.lower().encode('ascii')).hexdigest()
+def owner_repo(repo):return repo.lower()==BRAND_REPO.lower() or repo_fingerprint(repo)==LEGACY_OWNER_FINGERPRINT
 
+def branded_config(cfg,edition):
+    expected,new=(LEGACY_CLIENT_FINGERPRINT,BRAND_CLIENT_REPO) if edition=='CLIENT' else (LEGACY_OWNER_FINGERPRINT,BRAND_REPO)
+    if repo_fingerprint(cfg['repo'])==expected:return {**cfg,'repo':new}
+    return cfg
 
 def state(root=ROOT):return root/('_cf61_client_profile/site-updates' if edition_at(root)=='CLIENT' else '_cf6_profile/site-updates')
 def read_json(path):return json.loads(path.read_text(encoding='utf-8'))
@@ -81,7 +80,7 @@ def parse_repo(value,branch=''):
 def config(root=ROOT):
     p=state(root)/'config.json'
     if not p.exists():
-        if edition_at(root)=='SITE':return {'repo':LEGACY_REPO,'branch':LEGACY_BRANCH}
+        if edition_at(root)=='SITE':return {'repo':BRAND_REPO,'branch':LEGACY_BRANCH}
         values={}
         for node in ast.parse((root/'edition_config.py').read_text('utf-8')).body:
             if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name) and node.targets[0].id in ('CLIENT_UPDATE_REPO','CLIENT_UPDATE_BRANCH'):
@@ -89,12 +88,12 @@ def config(root=ROOT):
         repo=values.get('CLIENT_UPDATE_REPO','')
         if not repo:return {'repo':'','branch':''}
         result=parse_repo(repo,values.get('CLIENT_UPDATE_BRANCH',''))
-        if result['repo'].lower() in OWNER_REPOS:raise ValueError('CLIENT requires a separate repository')
-        return result
+        if owner_repo(result['repo']):raise ValueError('CLIENT requires a separate repository')
+        return branded_config(result,edition_at(root))
     obj=read_json(p)
     result=parse_repo(obj['repo'],obj.get('branch',''))
-    if edition_at(root)=='CLIENT' and result['repo'].lower() in OWNER_REPOS:raise ValueError('CLIENT требует отдельный репозиторий')
-    return result
+    if edition_at(root)=='CLIENT' and owner_repo(result['repo']):raise ValueError('CLIENT требует отдельный репозиторий')
+    return branded_config(result,edition_at(root))
 def _dpapi(data,protect):
     if os.name!='nt':raise ValueError('Хранение токена поддерживается на Windows')
     import ctypes
@@ -122,7 +121,7 @@ def legacy_token_path():
     return Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'ClipForge'/'github-token.dpapi'
 def credential_status(root=ROOT):
     if token_path(root).is_file():return 'new'
-    if edition_at(root)=='SITE' and config(root)['repo']==LEGACY_REPO and legacy_token_path().is_file():return 'legacy'
+    if edition_at(root)=='SITE' and config(root)['repo'].lower()==BRAND_REPO.lower() and legacy_token_path().is_file():return 'legacy'
     return ''
 def token():
     kind=credential_status()
@@ -139,13 +138,14 @@ def token():
             value=result.stdout.strip()
         except (OSError,subprocess.SubprocessError):raise ValueError('Не удалось открыть прежнее подключение GitHub. Проверьте пользователя Windows.') from None
     else:
-        if config()['repo']!=LEGACY_REPO:return ''
+        if config()['repo'].lower()!=BRAND_REPO.lower():return ''
         raise ValueError('Сохранённое подключение GitHub не найдено. Откройте дополнительные настройки только при необходимости.')
     if not re.fullmatch(r'[A-Za-z0-9_]{20,300}',value):raise ValueError('Сохранённое подключение GitHub повреждено')
     return value
 def configure(repo,branch='',secret='',clear_token=False):
     result=parse_repo(repo,branch)
-    if edition_at(ROOT)=='CLIENT' and result['repo'].lower() in OWNER_REPOS:raise ValueError('CLIENT требует отдельный репозиторий')
+    if edition_at(ROOT)=='CLIENT' and owner_repo(result['repo']):raise ValueError('CLIENT требует отдельный репозиторий')
+    result=branded_config(result,edition_at(ROOT))
     previous=config()
     if not isinstance(secret,str) or (secret and not re.fullmatch(r'[A-Za-z0-9_]{20,300}',secret)):
         raise ValueError('Некорректный GitHub-токен')
@@ -182,19 +182,13 @@ def json_get(url,secret=''):return json.loads(get(url,1024*1024,'application/vnd
 def resolve():
     cfg=config()
     if not cfg['repo']:raise ValueError('Укажите GitHub-репозиторий этой редакции в настройках обновлений')
+    api='https://api.github.com/repos/'+cfg['repo'].split('github.com/',1)[1]
     secret=token()
-    candidates=migration_repos(cfg,edition_at(ROOT))
-    for i,repo in enumerate(candidates):
-        api='https://api.github.com/repos/'+repo.split('github.com/',1)[1]
-        try:
-            branch=cfg['branch'] or json_get(api,secret)['default_branch']
-            parse_repo(repo,branch)
-            sha=json_get(api+'/commits/'+quote(branch,safe=''),secret)['sha']
-        except RepoUnavailable:
-            if i+1<len(candidates):continue
-            raise
-        if not COMMIT_RE.fullmatch(sha):raise ValueError('Некорректный GitHub commit')
-        return {**cfg,'repo':repo},branch,sha,api,secret
+    branch=cfg['branch'] or json_get(api,secret)['default_branch']
+    parse_repo(cfg['repo'],branch)
+    sha=json_get(api+'/commits/'+quote(branch,safe=''),secret)['sha']
+    if not COMMIT_RE.fullmatch(sha):raise ValueError('Некорректный GitHub commit')
+    return cfg,branch,sha,api,secret
 def fetch_file(api,sha,name,limit,secret):
     return get(api+'/contents/'+quote(name)+'?ref='+sha,limit,'application/vnd.github.raw+json',secret)
 def manifest(raw,expected=None):
