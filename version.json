@@ -1,5 +1,5 @@
 {
-  "version": "6.6.1",
+  "version": "7.0.0",
   "edition": "CLIENT",
   "engine": "4.9.4",
   "channel": "source",
@@ -12,13 +12,13 @@
     "edition_ui.js": "40015c526fe8362ba7fd24d5a7b134f589ccaeb791db41956c7b9ac9b8558c57",
     "editor.js": "a999011d1d240824e1ffaf5eb9acd9a72f06ecc8224628de5e636738c0fbeb69",
     "export_engine.py": "936f88601b838c7c34960546ab6664439c62bfa853140b4009fe08c7086b4230",
-    "index.html": "421bf4ed9d6d20a0f584165154b0e72c2427e6a0308890753cf357da0f4fa79d",
+    "index.html": "0402a7168abee15fb08c93df8a75aae99d991aa71079f15787a17ef0e68f7ecf",
     "pro.js": "8d9907b80f3c754d7c3c3cdce8e17a0fb364cdefe8504e40855fae879c164e1f",
     "release_security.py": "0c0e12a617840a3195bb64dbeaf1f837819a1c52e35c2da94935370446752351",
-    "server.py": "9baf3d0df24b655d87bd7a834c0655faf6dc30113166d892d087d8a73651fd38",
+    "server.py": "37bdc02ed243d26fba5e7de03890d196ab3fb8bed6e90fe58652aa418cef9fe5",
     "source_pool.py": "896480656197645313303f2a526381f9dd5d3da0b4dc2057b95a9da6f353f083",
     "themes.js": "d1cdcc35edcb4a52d79dec240707c4ab77634c17c13ef11f502b5c379303e201",
-    "upgrade.py": "462d91fe861edd5a2b11ae8aa1ba4ce5a59b9159b2c3d8c2afe45d2e804b75d4",
+    "upgrade.py": "24cba474731ce881f993db4edac012ee23892b789462c788253b09ff6ae5921c",
     "updater.py": "a04af9c50edc82c040609eca4f27e7f596a610486cdc4243bb4b2cf48cb927e3"
   }
 }

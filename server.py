@@ -1185,7 +1185,7 @@ def ffmpeg_background_priority():
     return 0 if performance_mode=='maximum' else getattr(subprocess,'BELOW_NORMAL_PRIORITY_CLASS',0)
 
 def game_blocked(path):
-    return game_mode and (path in ("/api/unique","/api/export","/api/export/reserve","/api/export/retry","/api/projects/media","/api/projects/import","/api/analyze","/api/titles","/api/waveform","/api/editor/preview","/api/editor/proxy","/api/ollama-ready","/api/ai/models/prepare","/api/ai/models/release","/api/yt/start","/api/yt/batch","/api/yt/search") or path.startswith("/api/auto-scan/"))
+    return game_mode and (path in ("/api/unique","/api/export","/api/export/reserve","/api/export/retry","/api/projects/media","/api/projects/import","/api/analyze","/api/scene-scan","/api/titles","/api/waveform","/api/editor/preview","/api/editor/proxy","/api/ollama-ready","/api/ai/models/prepare","/api/ai/models/release","/api/yt/start","/api/yt/batch","/api/yt/search") or path.startswith("/api/auto-scan/"))
 def power_busy():
     return active_requests or project_store.readers or model_job.get('state')=='running' or update_state['state'] in ('working','restart') or (any(isinstance(j,dict) and (j.get('state') in ('queued','running') or (j.get('state')=='done' and not j.get('saved_path'))) for j in list(jobs.values())) or yt_has_busy())
 sleep_guard_state={'supported':os.name=='nt','active':False,'error':False}
@@ -1584,6 +1584,105 @@ def analyze(path, minimum, maximum, count, progress=lambda x:None, audiovisual=T
         except Exception as e:warnings.append(feature+': '+str(e)[:250])
     cuts.sort(key=lambda x:x['start'])
     return dict(cuts=cuts[:120],face_track=tracks.get('faces',[]),tracks=tracks,duration=duration,clips=out,subtitles=rows if opts['subtitles'] else [],subtitle_url=ai_subtitle_link(rows) if opts['subtitles'] else None,metadata=metadata,chapters=chapter_result,warnings=warnings,features=opts)
+
+# Isolated, cancellable analysis jobs. Only the processes started for these jobs are stopped.
+cf_analysis_jobs={}
+cf_analysis_guard=threading.Lock()
+def cf_job_id(value):
+    if not re.fullmatch(r'[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',value):
+        raise ValueError('Некорректный идентификатор анализа')
+    return value
+def cf_analysis_register(key,owner):
+    with cf_analysis_guard:
+        now=time.monotonic()
+        for k,v in list(cf_analysis_jobs.items()):
+            if v['state']!='running' and now-v['time']>1200:cf_analysis_jobs.pop(k,None)
+        if key in cf_analysis_jobs:raise ValueError('Анализ уже запущен или отменён')
+        if sum(v['state']=='running' for v in cf_analysis_jobs.values())>=2:raise ValueError('Другой анализ ещё выполняется')
+        if len(cf_analysis_jobs)>=128:raise ValueError('Слишком много запросов анализа')
+        j=dict(state='running',message='Получение видео…',time=now,owner=owner,cancel=False)
+        cf_analysis_jobs[key]=j
+        return j
+def cf_analysis_stop(key,owner):
+    with cf_analysis_guard:
+        j=cf_analysis_jobs.get(key)
+        if j and j['owner']==owner:j['cancel']=True
+        elif not j and len(cf_analysis_jobs)<128:cf_analysis_jobs[key]=dict(state='cancelled',message='Отменено',time=time.monotonic(),owner=owner,cancel=True)
+def cf_atomic_json(path,data):
+    tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(data,ensure_ascii=False),encoding='utf8');os.replace(tmp,path)
+def cf_analysis_child(directory):
+    global performance_mode
+    d=Path(directory);cfg=json.loads((d/'request.json').read_text(encoding='utf8'));p=d/'video'
+    performance_mode=cfg.get('performance',performance_mode)
+    last=[0.]
+    def report(message):
+        now=time.monotonic()
+        if now-last[0]>=.15:
+            cf_atomic_json(d/'progress.json',{'message':str(message)})
+            last[0]=now
+    try:
+        if cfg['kind']=='ai':
+            result=analyze(p,cfg['min'],cfg['max'],cfg['count'],report,cfg['av'],features=cfg['features'])
+        elif cfg['kind']=='bumper':
+            from auto_scan import scan
+            result={'matches':scan(p,cfg['config'],report)}
+        elif cfg['kind']=='scene':
+            from upgrade import scene_boundaries
+            result={'scenes':scene_boundaries(p,ai_duration(p),cfg['sensitivity'],report,thread_budget(performance_mode)[0])}
+        else:raise ValueError('Unknown analysis')
+        cf_atomic_json(d/'result.json',{'result':result})
+    except Exception as e:cf_atomic_json(d/'result.json',{'error':str(e)[:500]})
+def cf_kill_analysis(p):
+    if p.poll() is not None:return
+    try:
+        if os.name=='nt':
+            subprocess.run(['taskkill','/PID',str(p.pid),'/T','/F'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=8,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        else:
+            import signal
+            os.killpg(p.pid,signal.SIGKILL)
+    except (OSError,subprocess.SubprocessError):pass
+    if p.poll() is None:p.kill()
+    p.wait(timeout=10)
+def cf_run_analysis(d,cfg,j,key,timeout):
+    d=Path(d);cfg['performance']=performance_mode;cf_atomic_json(d/'request.json',cfg)
+    if j['cancel']:raise RuntimeError('Анализ отменён')
+    opts={'creationflags':getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)} if os.name=='nt' else {'start_new_session':True}
+    j['message']='Запуск анализа…'
+    with (d/'worker.log').open('wb') as log:
+        p=subprocess.Popen([sys.executable,'-u','-c','import sys,server; server.cf_analysis_child(sys.argv[1])',str(d)],cwd=str(Path(__file__).resolve().parent),stdout=log,stderr=log,**opts)
+        deadline=time.monotonic()+timeout
+        try:
+            while p.poll() is None:
+                if j['cancel']:raise RuntimeError('Анализ отменён')
+                if time.monotonic()>deadline:raise RuntimeError('Превышено время анализа. Попробуйте короткий фрагмент или быстрый режим.')
+                try:j['message']=json.loads((d/'progress.json').read_text(encoding='utf8'))['message']
+                except (OSError,ValueError,KeyError):pass
+                if cfg['kind']=='ai':jobs['analysis']=j['message']
+                if cfg['kind']=='bumper':auto_progress[key]=j['message']
+                time.sleep(.25)
+            if j['cancel']:raise RuntimeError('Анализ отменён')
+            if not (d/'result.json').is_file():raise RuntimeError('Процесс анализа завершился без результата. Проверьте FFmpeg и свободную RAM.')
+            result=json.loads((d/'result.json').read_text(encoding='utf8'))
+            if 'error' in result:raise RuntimeError(result['error'])
+            out=result['result']
+            if cfg['kind']=='ai' and isinstance(out,dict) and out.get('subtitles'):out['subtitle_url']=ai_subtitle_link(out['subtitles'])
+            return out
+        finally:cf_kill_analysis(p)
+def cf_read_analysis(handler,p,size,j):
+    if not 0<size<=20*1024**3:raise ValueError('Некорректный размер видео')
+    handler.connection.settimeout(60)
+    with p.open('wb') as f:
+        remaining=size
+        while remaining:
+            if j['cancel']:raise RuntimeError('Анализ отменён')
+            block=handler.rfile.read(min(1024*1024,remaining))
+            if not block:raise ValueError('Видео передано не полностью')
+            f.write(block);remaining-=len(block)
+            j['message']='Передача видео: '+str(int((size-remaining)/size*100))+'%'
+def cf_finish_analysis(j,error=None):
+    if j:
+        j.update(state='cancelled' if j['cancel'] else 'error' if error else 'done',message=str(error or 'Анализ завершён'),time=time.monotonic())
+
 _hw_lock=threading.Lock()
 _hw_last=None
 _hw_sample=(0,{})
@@ -3031,7 +3130,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith(('/api/license/','/api/connection/','/api/release/')):
             if not self.local_only() or not self.origin_ok(True):return self.reply(403,{'error':'Denied'})
             return self.edition_post(path)
-        if EDITION=='CLIENT' and path not in ('/api/desktop/tray','/api/editor/proxy/cancel','/api/export/reservations/heartbeat','/api/export/reservations/release','/api/export/cancel','/api/preview/cancel','/api/export/cancel-all','/api/export/ack','/api/performance','/api/yt/cancel','/api/yt/clear') and not edition_status()['active']:
+        if EDITION=='CLIENT' and path not in ('/api/analysis/cancel','/api/desktop/tray','/api/editor/proxy/cancel','/api/export/reservations/heartbeat','/api/export/reservations/release','/api/export/cancel','/api/preview/cancel','/api/export/cancel-all','/api/export/ack','/api/performance','/api/yt/cancel','/api/yt/clear') and not edition_status()['active']:
             return self.reply(402,{'error':'Активируйте CLIENT в панели версии на ПК'})
 
         prune_export_reservations()
@@ -3048,6 +3147,10 @@ class Handler(SimpleHTTPRequestHandler):
                 self.reply(200,{'ok':True}); threading.Thread(target=server.shutdown,daemon=True).start(); return
             except Exception as e: return self.reply(400,{'error':str(e)})
         if not self.origin_ok(True): return self.reply(403,{'error':'Origin denied'})
+        if path=='/api/analysis/cancel':
+            try:
+                key=cf_job_id(parse_qs(urlparse(self.path).query).get('id',[''])[0]);cf_analysis_stop(key,self.client_address[0]);return self.reply(200,{'ok':True})
+            except ValueError as e:return self.reply(400,{'error':str(e)})
         if path=='/api/editor/proxy/cancel':return self.editor_proxy(path)
         if path in ('/api/export/reservations/heartbeat','/api/export/reservations/release'):
             try:
@@ -3410,24 +3513,35 @@ class Handler(SimpleHTTPRequestHandler):
             release_export_result(job)
             return self.reply(200,{'ok':True})
         if urlparse(self.path).path=='/api/export': return self.export_video()
-        if urlparse(self.path).path!='/api/analyze': return self.reply(404,{'error':'Unknown endpoint'})
+        if urlparse(self.path).path not in ('/api/analyze','/api/scene-scan'): return self.reply(404,{'error':'Unknown endpoint'})
         if not self.origin_ok(True): return self.reply(403,{'error':'Origin denied'})
+        j=None; acquired=False
         try:
-            q=parse_qs(urlparse(self.path).query);a,b=float(q['min'][0]),float(q['max'][0]);n=int(q['count'][0]);size=int(self.headers['Content-Length'])
-            if not (math.isfinite(a) and math.isfinite(b) and a>=0 and b>=0 and (b==0 or b>=a) and n>=0 and 0<size<=20*1024**3): raise ValueError('Некорректные параметры')
-            features=ai_options(q)
-            if model_job.get('state')=='running':return self.reply(409,{'error':'Дождитесь подготовки модели'})
-            with lock,tempfile.TemporaryDirectory(dir=tmp_root) as d:
-                jobs.update(analysis='Получение исходного видео…')
-                p=Path(d)/'video';remaining=size
-                with p.open('wb') as f:
-                    while remaining:
-                        block=self.rfile.read(min(1024*1024,remaining))
-                        if not block: raise ValueError('Incomplete upload')
-                        f.write(block);remaining-=len(block)
-                clips=analyze(p,a,b,n,lambda msg: jobs.update({"analysis":msg}), q.get("av",["1"])[0]=="1", features=features)
-            self.reply(200,clips if features is not None else {'clips':clips})
-        except Exception as e: traceback.print_exc(); self.reply(500,{'error':str(e)})
+            q=parse_qs(urlparse(self.path).query);kind='scene' if urlparse(self.path).path.endswith('scene-scan') else 'ai'
+            size=int(self.headers['Content-Length']);key=cf_job_id(q.get('id',[uuid.uuid4().hex])[0])
+            if kind=='ai':
+                a,b=float(q['min'][0]),float(q['max'][0]);n=int(q['count'][0])
+                if not (math.isfinite(a) and math.isfinite(b) and a>=0 and b>=0 and (b==0 or b>=a) and 0<=n<=500):raise ValueError('Некорректные параметры')
+                features=ai_options(q)
+                if model_job.get('state')=='running' or not lock.acquire(blocking=False):return self.reply(409,{'error':'Другой анализ или подготовка модели выполняется'})
+                acquired=True
+                cfg=dict(kind='ai',min=a,max=b,count=n,av=q.get('av',['1'])[0]=='1',features=features)
+                timeout=900 if features is None or any(features.get(k) for k in ('speech','subtitles','titles','chapters')) else 420
+            else:
+                sensitivity=float(q.get('sensitivity',['45'])[0])
+                if not 1<=sensitivity<=100:raise ValueError('Чувствительность 1–100')
+                cfg=dict(kind='scene',sensitivity=sensitivity);timeout=420
+            j=cf_analysis_register(key,self.client_address[0])
+            with tempfile.TemporaryDirectory(dir=tmp_root) as d:
+                cf_read_analysis(self,Path(d)/'video',size,j)
+                result=cf_run_analysis(d,cfg,j,key,timeout)
+            cf_finish_analysis(j)
+            self.reply(200,result if kind=='scene' or features is not None else {'clips':result})
+        except Exception as e:
+            cf_finish_analysis(j,e)
+            self.reply(500,{'error':str(e)})
+        finally:
+            if acquired:lock.release()
     def export_source(self,head=False):
         if not self.origin_ok(True):return self.reply(403,{'error':'Denied'})
         key=parse_qs(urlparse(self.path).query).get('id',[''])[0]
@@ -3628,6 +3742,10 @@ class Handler(SimpleHTTPRequestHandler):
                 if path=='/api/update/check': return self.reply(200,updater.check()[0])
             except Exception as e: return self.reply(500,{'error':str(e)})
             return self.reply(404,{'error':'Unknown endpoint'})
+        if path=='/api/analysis/progress':
+            if not self.origin_ok(True):return self.reply(403,{'error':'Denied'})
+            key=parse_qs(urlparse(self.path).query).get('id',[''])[0];j=cf_analysis_jobs.get(key)
+            return self.reply(200,{'message':j['message'],'state':j['state']} if j and j['owner']==self.client_address[0] else {'message':'Передача видео…','state':'waiting'})
         if path.startswith('/api/auto-progress/'): return self.reply(200,{'message':auto_progress.get(path.split('/')[-1],'Загрузка видео…')})
         if path=='/api/ollama-status': return self.reply(200,ollama_status())
         if path=='/api/progress': return self.reply(200,{'message':jobs.get('analysis','Подготовка…')})
@@ -3664,23 +3782,17 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
     def auto_scan(self):
         if not self.origin_ok(True): return self.reply(403,{'error':'Origin denied'})
-        key=urlparse(self.path).path.split('/')[-1]
+        key=urlparse(self.path).path.split('/')[-1];j=None
         try:
-            from auto_scan import scan
-            size=int(self.headers['Content-Length']); n=int.from_bytes(self.rfile.read(4),'big')
-            if not 0<n<10000000 or not n+4<size<=20*1024**3: raise ValueError('Invalid scan request')
-            cfg=json.loads(self.rfile.read(n))
+            cf_job_id(key);size=int(self.headers['Content-Length']);n=int.from_bytes(self.rfile.read(4),'big')
+            if not 0<n<10000000 or not n+4<size<=20*1024**3:raise ValueError('Invalid scan request')
+            cfg=json.loads(self.rfile.read(n));j=cf_analysis_register(key,self.client_address[0])
             with tempfile.TemporaryDirectory(dir=tmp_root) as d:
-                p=Path(d)/'video'; remaining=size-n-4
-                with p.open('wb') as f:
-                    while remaining:
-                        block=self.rfile.read(min(1024*1024,remaining))
-                        if not block: raise ValueError('Incomplete upload')
-                        f.write(block);remaining-=len(block)
-                result=scan(p,cfg,lambda msg:auto_progress.update({key:msg}))
-            self.reply(200,{'matches':result})
-        except Exception as e: traceback.print_exc(); self.reply(500,{'error':str(e)})
-        finally: auto_progress.pop(key,None)
+                cf_read_analysis(self,Path(d)/'video',size-n-4,j)
+                result=cf_run_analysis(d,dict(kind='bumper',config=cfg),j,key,600)
+            cf_finish_analysis(j);self.reply(200,result)
+        except Exception as e:cf_finish_analysis(j,e);self.reply(500,{'error':str(e)})
+        finally:auto_progress.pop(key,None)
     def unique_video(self):
         if not self.origin_ok(): return self.reply(403,{'error':'Origin denied'})
         d=None;control=None;worker_started=False

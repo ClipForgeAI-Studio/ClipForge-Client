@@ -126,25 +126,27 @@ def signals(path,duration,progress,motion=True,audio=True,threads=2,warnings=Non
     if not (motion or audio):return []
     import numpy as np
     # 0.5s granularity for short videos; adapt for long videos to at most 14400 windows.
-    step=max(.5,math.ceil(duration/14400*2)/2)
+    step=max(.5,math.ceil(duration/1800*2)/2)
     movement=[];rms=[]
     if warnings is None:warnings=[]
     if motion:
         progress('Анализ движения…')
         prior=None
         try:
-            for raw in stream_blocks(path,['-an','-vf',f'fps=1/{step},scale=64:36,format=gray','-f','rawvideo','pipe:1'],2304,threads=threads):
+            for raw in stream_blocks(path,['-an','-vf',f'fps=1/{step},scale=64:36,format=gray','-f','rawvideo','pipe:1'],2304,timeout=300,threads=threads):
                 if len(raw)!=2304:break
                 f=np.frombuffer(raw,np.uint8).astype(np.float32)
                 movement.append(float(np.abs(f-prior).mean()) if prior is not None else 0.);prior=f
+                if len(movement)%max(1,round(2/step))==0:progress(f'Анализ движения: {min(99,int(len(movement)*step/duration*100))}%')
         except RuntimeError:
             movement=[];warnings.append('Движение: не удалось декодировать видеодорожку.')
     if audio:
         progress('Анализ громкости…')
         try:
-            for raw in stream_blocks(path,['-vn','-ac','1','-ar','8000','-f','s16le','pipe:1'],max(2,round(step*8000)*2),threads=threads):
+            for raw in stream_blocks(path,['-vn','-ac','1','-ar','8000','-f','s16le','pipe:1'],max(2,round(step*8000)*2),timeout=180,threads=threads):
                 x=np.frombuffer(raw[:len(raw)//2*2],'<i2').astype(np.float32)/32768
                 if len(x):rms.append(float(np.sqrt(np.mean(x*x))))
+                if len(rms)%max(1,round(5/step))==0:progress(f'Анализ громкости: {min(99,int(len(rms)*step/duration*100))}%')
         except RuntimeError:
             rms=[];warnings.append('Громкость: звуковая дорожка недоступна.')
     movement=np.asarray(movement);rms=np.asarray(rms)
@@ -275,3 +277,35 @@ def srt(rows):
         ms=max(0,round(t*1000));h,ms=divmod(ms,3600000);m,ms=divmod(ms,60000);sec,ms=divmod(ms,1000)
         return f'{h:02}:{m:02}:{sec:02},{ms:03}'
     return '\n\n'.join(f"{i}\n{stamp(r['start'])} --> {stamp(r['end'])}\n{r['text']}" for i,r in enumerate(rows,1))+'\n'
+
+
+def scene_boundaries(path,duration,sensitivity,progress=lambda x:None,threads=2):
+    """FFmpeg scene scores on consecutive downscaled frames, original timestamps."""
+    import re
+    sensitivity=float(sensitivity)
+    if not math.isfinite(sensitivity) or not 1<=sensitivity<=100:raise ValueError('Чувствительность 1–100')
+    threshold=.60-.0045*sensitivity
+    cuts=[];timestamp=None;last=-1.
+    # Keep every decoded frame for continuous progress; only retain scene candidates.
+    vf="scale=160:-2:flags=fast_bilinear,select=gte(scene\\,0),metadata=print:key=lavfi.scene_score:file=-"
+    with tempfile.TemporaryFile() as err:
+        p=subprocess.Popen([ffmpeg_path(),'-v','error','-nostdin','-threads',str(threads),'-filter_threads',str(threads),'-i',str(path),'-map','0:v:0','-an','-sn','-vf',vf,'-f','null','-'],stdout=subprocess.PIPE,stderr=err,text=True,bufsize=1)
+        timer=threading.Timer(360,lambda:p.kill() if p.poll() is None else None);timer.daemon=True;timer.start()
+        try:
+            for line in p.stdout:
+                m=re.search(r'pts_time:([\d.eE+-]+)',line)
+                if m:
+                    timestamp=float(m.group(1))
+                    if timestamp-last>=1:
+                        progress(f'Поиск смены сцен: {min(99,max(0,int(timestamp/max(.01,duration)*100)))}%');last=timestamp
+                elif line.startswith('lavfi.scene_score=') and timestamp is not None:
+                    if float(line.split('=',1)[1])>=threshold and .01<timestamp<duration-.01:
+                        if not cuts or timestamp-cuts[-1]>=.08:cuts.append(timestamp)
+                        if len(cuts)>5000:raise ValueError('Слишком много смен сцен. Уменьшите чувствительность.')
+            if p.wait()!=0:
+                err.seek(0);raise RuntimeError('FFmpeg: '+err.read(600).decode(errors='replace'))
+            return cuts
+        finally:
+            timer.cancel()
+            if p.poll() is None:p.kill();p.wait()
+            p.stdout.close()
