@@ -336,7 +336,18 @@ def _cloud_request(profile,code):
         with build_opener(NoRedirect()).open(req,timeout=12) as response:
             raw=response.read(65537)
     except HTTPError as e:
-        if e.code in (403,404,409,410):raise PermissionError('Лицензия недействительна, истекла или привязана к другому устройству') from None
+        # CDN, proxy and rate-limit errors are not a license revocation.
+        # Only an explicit JSON denial from the license endpoint clears the lease.
+        denied=False
+        try:
+            if e.code in (403,410) and e.headers.get_content_type()=='application/json':
+                raw=e.read(4097)
+                if len(raw)<=4096:
+                    result=json.loads(raw)
+                    denied=isinstance(result,dict) and result.get('error_code')=='license_rejected'
+        except (OSError,ValueError,AttributeError):pass
+        finally:e.close()
+        if denied:raise PermissionError('Лицензия недействительна, истекла или привязана к другому устройству') from None
         raise ValueError('Сервер лицензий временно недоступен') from None
     except (URLError,OSError):raise ValueError('Нет связи с сервером лицензий; действующая локальная лицензия сохраняется') from None
     if len(raw)>65536:raise ValueError('Некорректный ответ сервера лицензий')
