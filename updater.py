@@ -31,6 +31,19 @@ def port_at(root):
 
 LEGACY_REPO='https://github.com/aleksejmitelev1488-ops/ClipForge'
 LEGACY_BRANCH='main'
+BRAND_REPO='https://github.com/ClipForgeAI-Studio/ClipForge'
+LEGACY_CLIENT_REPO='https://github.com/aleksejmitelev1488-ops/ClipForge-Client'
+BRAND_CLIENT_REPO='https://github.com/ClipForgeAI-Studio/ClipForge-Client'
+OWNER_REPOS=(LEGACY_REPO.lower(),BRAND_REPO.lower())
+
+def migration_repos(cfg,edition):
+    # Only a known legacy repository on the normal release branch is eligible.
+    # Never change a user's custom source or branch, or follow arbitrary API redirects.
+    previous,new=(LEGACY_CLIENT_REPO,BRAND_CLIENT_REPO) if edition=='CLIENT' else (LEGACY_REPO,BRAND_REPO)
+    if cfg['repo'].lower()==previous.lower() and cfg['branch'] in ('',LEGACY_BRANCH):
+        return [new,cfg['repo']]
+    return [cfg['repo']]
+
 
 def state(root=ROOT):return root/('_cf61_client_profile/site-updates' if edition_at(root)=='CLIENT' else '_cf6_profile/site-updates')
 def read_json(path):return json.loads(path.read_text(encoding='utf-8'))
@@ -76,11 +89,11 @@ def config(root=ROOT):
         repo=values.get('CLIENT_UPDATE_REPO','')
         if not repo:return {'repo':'','branch':''}
         result=parse_repo(repo,values.get('CLIENT_UPDATE_BRANCH',''))
-        if result['repo'].lower()==LEGACY_REPO.lower():raise ValueError('CLIENT requires a separate repository')
+        if result['repo'].lower() in OWNER_REPOS:raise ValueError('CLIENT requires a separate repository')
         return result
     obj=read_json(p)
     result=parse_repo(obj['repo'],obj.get('branch',''))
-    if edition_at(root)=='CLIENT' and result['repo'].lower()==LEGACY_REPO.lower():raise ValueError('CLIENT требует отдельный репозиторий')
+    if edition_at(root)=='CLIENT' and result['repo'].lower() in OWNER_REPOS:raise ValueError('CLIENT требует отдельный репозиторий')
     return result
 def _dpapi(data,protect):
     if os.name!='nt':raise ValueError('Хранение токена поддерживается на Windows')
@@ -132,7 +145,7 @@ def token():
     return value
 def configure(repo,branch='',secret='',clear_token=False):
     result=parse_repo(repo,branch)
-    if edition_at(ROOT)=='CLIENT' and result['repo'].lower()==LEGACY_REPO.lower():raise ValueError('CLIENT требует отдельный репозиторий')
+    if edition_at(ROOT)=='CLIENT' and result['repo'].lower() in OWNER_REPOS:raise ValueError('CLIENT требует отдельный репозиторий')
     previous=config()
     if not isinstance(secret,str) or (secret and not re.fullmatch(r'[A-Za-z0-9_]{20,300}',secret)):
         raise ValueError('Некорректный GitHub-токен')
@@ -142,6 +155,9 @@ def configure(repo,branch='',secret='',clear_token=False):
     if encrypted is not None:atomic(token_path(),encrypted)
     write_json(state()/'config.json',result)
     return {**result,'token_saved':bool(credential_status()),'credential_source':credential_status()}
+
+class RepoUnavailable(ValueError):
+    pass
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):raise ValueError('GitHub вернул перенаправление. Проверьте адрес репозитория.')
@@ -159,21 +175,26 @@ def get(url,limit,accept='application/octet-stream',secret=''):
             if len(data)>limit:raise ValueError('Файл обновления слишком большой')
             return data
     except HTTPError as e:
-        if e.code in (401,404):raise ValueError('Репозиторий/файл не найден или нет доступа. Для приватного репозитория сохраните токен с Contents: Read-only.') from None
+        if e.code in (401,404):raise RepoUnavailable('Репозиторий/файл не найден или нет доступа. Для приватного репозитория сохраните токен с Contents: Read-only.') from None
         if e.code in (403,429):raise ValueError('GitHub ограничил запросы. Повторите позже.') from e
         raise
 def json_get(url,secret=''):return json.loads(get(url,1024*1024,'application/vnd.github+json',secret))
 def resolve():
     cfg=config()
     if not cfg['repo']:raise ValueError('Укажите GitHub-репозиторий этой редакции в настройках обновлений')
-    slug=cfg['repo'].split('github.com/',1)[1]
-    api='https://api.github.com/repos/'+slug
     secret=token()
-    branch=cfg['branch'] or json_get(api,secret)['default_branch']
-    parse_repo(cfg['repo'],branch)
-    sha=json_get(api+'/commits/'+quote(branch,safe=''),secret)['sha']
-    if not COMMIT_RE.fullmatch(sha):raise ValueError('Некорректный GitHub commit')
-    return cfg,branch,sha,api,secret
+    candidates=migration_repos(cfg,edition_at(ROOT))
+    for i,repo in enumerate(candidates):
+        api='https://api.github.com/repos/'+repo.split('github.com/',1)[1]
+        try:
+            branch=cfg['branch'] or json_get(api,secret)['default_branch']
+            parse_repo(repo,branch)
+            sha=json_get(api+'/commits/'+quote(branch,safe=''),secret)['sha']
+        except RepoUnavailable:
+            if i+1<len(candidates):continue
+            raise
+        if not COMMIT_RE.fullmatch(sha):raise ValueError('Некорректный GitHub commit')
+        return {**cfg,'repo':repo},branch,sha,api,secret
 def fetch_file(api,sha,name,limit,secret):
     return get(api+'/contents/'+quote(name)+'?ref='+sha,limit,'application/vnd.github.raw+json',secret)
 def manifest(raw,expected=None):

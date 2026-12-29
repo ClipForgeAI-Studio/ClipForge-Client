@@ -10,7 +10,7 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
 #cf43Splash{position:fixed!important;inset:0!important;z-index:10000!important;display:grid!important;place-items:center!important;background:var(--cf-bg,#101114)!important;color:var(--cf-ink,#eef0f5)!important;pointer-events:auto!important;transition:none!important}
 #cf43Splash>div{text-align:center}#cf43Splash svg{color:var(--cf-accent,#a5a8ff)!important}#cf43Splash strong{display:block;font-size:24px}#cf43Splash small{display:block;color:var(--cf-muted,#a0a5b2)!important}.cf43-load{width:210px;height:4px;background:var(--cf-track,#292c35)!important;margin:20px auto;border-radius:6px;overflow:hidden}.cf43-load:after{content:'';display:block;width:45%;height:100%;background:var(--cf-accent,#a5a8ff)!important}
 </style><script>document.documentElement.classList.add('cf469-loading');</script>
-<script src="themes.js?v=6.5.2"></script>
+<script src="themes.js?v=6.5.3"></script>
 <script src="https://cdn.tailwindcss.com"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
@@ -2993,7 +2993,7 @@ function cfMediaName(source,part=null,extension='.mp4'){
 async function cfAvailableDownloadName(dir,name){const stem=name.replace(/\.mp4$/i,'');for(let i=1;;i++){const candidate=i===1?name:stem+' ('+i+').mp4';try{await dir.getFileHandle(candidate)}catch(e){if(e.name==='NotFoundError')return candidate;if(e.name!=='TypeMismatchError')throw e;}}}
 function cfPartNumber(clip){const clips=state.clips||[];const i=clips.indexOf(clip);return clips.length>1&&i>=0?i+1:null;}
 document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(a){const u=new URL(a.href,location.href);if(u.origin===location.origin&&/^\/api\/download\/[a-f0-9]{32}$/.test(u.pathname))a.removeAttribute('download');}},true);
-</script><script src="editor.js?v=6.5.2"></script>
+</script><script src="editor.js?v=6.5.3"></script>
 <script>
 (()=>{
  const tabs=new Map(), original=switchMode, input=document.getElementById('sourceVideoInput'), badge=document.getElementById('videoStatusBadge');
@@ -3022,7 +3022,7 @@ document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(a
  input.addEventListener('click',e=>{if(busy()){e.preventDefault();showToast('Дождитесь завершения анализа');}},true);
  document.getElementById('btnUseDemoStream').addEventListener('click',e=>{if(busy()){e.stopImmediatePropagation();showToast('Дождитесь завершения анализа');}},true);
 })();
-</script><script src="batch.js?v=6.5.2"></script><script src="pro.js?v=6.5.2"></script><script>window.cfMountThemePickers?.();</script><script>
+</script><script src="batch.js?v=6.5.3"></script><script src="pro.js?v=6.5.3"></script><script>window.cfMountThemePickers?.();</script><script>
 (()=>{const $=id=>document.getElementById(id);let seq=0;window.cfLoadReset=()=>{$('cfLoadPanel').classList.add('hidden');};window.cfLoad=(text,pct=null,error=false)=>{window.cfLoadFailed=error;$('cfLoadPanel').classList.remove('hidden');$('cfLoadText').textContent=text;$('cfLoadPct').textContent=pct===null?'':Math.round(pct)+'%';const b=$('cfLoadBar');b.hidden=error;if(pct===null)b.removeAttribute('value');else b.value=pct;};window.cfPhase=text=>{const m=String(text).match(/(\d+(?:\.\d+)?)%/);window.cfLoad(text,m?Math.min(100,Number(m[1])):null);};const original=window.fetch.bind(window);window.fetch=function(url,opts){const path=typeof url==='string'?url:'';if(opts?.cfBackground||opts?.method!=='POST'||!(opts.body instanceof Blob)||!/^\/api\/(auto-scan\/|analyze\?|export$|waveform$|titles$)/.test(path))return original(url,opts);const id=++seq;window.cfUploading=true;const label=path.includes('waveform')?'Загрузка для звуковой волны':path.includes('export')?'Загрузка для экспорта':'Загрузка видео на локальный сервер';window.cfLoad(label,0);return new Promise((resolve,reject)=>{const x=new XMLHttpRequest();x.open('POST',url);x.responseType='arraybuffer';x.upload.onprogress=e=>{if(id===seq&&e.lengthComputable)window.cfLoad(label,100*e.loaded/e.total);};x.upload.onload=()=>{if(id===seq){window.cfUploading=false;window.cfLoad('Файл передан. '+(path.includes('export')?'Подготовка экспорта…':'Обработка…'));}};x.onload=()=>{if(id===seq){window.cfUploading=false;if(x.status>=400)window.cfLoad('Ошибка обработки',null,true);else if(path.includes('export'))window.cfLoad('Видео передано для экспорта',100);else if(path.includes('waveform'))window.cfLoad('Звуковая волна готова',100);else window.cfLoad('Обработка завершена',100);}resolve(new Response(x.response,{status:x.status,statusText:x.statusText,headers:{'Content-Type':x.getResponseHeader('Content-Type')||'application/json'}}));};x.onerror=x.onabort=()=>{if(id===seq){window.cfUploading=false;window.cfLoad('Передача прервана',null,true);}reject(Error('Ошибка передачи видео'));};x.send(opts.body);});};$('btnUseDemoStream').addEventListener('click',()=>window.cfLoadReset());})();
 </script><script>
 (()=>{
@@ -4115,5 +4115,5 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
  .cf-ai-option:has(>input[type=checkbox]),#cfExportShared label.cf-ai-option:has(>input[type=checkbox]){min-height:48px;height:auto!important}
 }
 </style>
-<script src="/edition_ui.js?v=6.5.2"></script>
+<script src="/edition_ui.js?v=6.5.3"></script>
 </body>

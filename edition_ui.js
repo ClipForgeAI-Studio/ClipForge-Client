@@ -34,6 +34,11 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
   #cf51Panel input:not([type=checkbox]),#cf51Panel select{width:100%;min-width:0;background:var(--studio-bg,#141519)}
   #cf51Panel button:disabled{opacity:.5}#cf51Panel .cf51-primary{background:var(--studio-accent,#aaa5ff);color:var(--studio-on-accent,#101114);font-weight:650}
   #cf51Panel .cf51-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  #cf51Panel .cf51-heading-row{flex-wrap:nowrap;gap:8px;margin:0 0 8px}
+  #cf51Panel #cf51Heading{margin:0;min-width:0;line-height:1.3}
+  #cf51Panel #cf51Close{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;box-sizing:border-box;height:30px;min-height:30px;line-height:18px;padding:5px 10px;font-size:11px;font-weight:600;border-radius:7px;white-space:nowrap;cursor:pointer}
+  #cf51Panel #cf51Close:focus-visible{outline:2px solid var(--studio-accent,#aaa5ff);outline-offset:2px}
+
   #cfStoreLink{display:block;text-align:center;border:1px solid var(--border,#38404d);border-radius:8px;padding:10px;text-decoration:none;margin:8px 0}#cfStoreLink[hidden]{display:none}
   #cf51Status,#cf51LicenseInfo,#cf51PhoneInfo,#cf51ReleaseInfo{overflow-wrap:anywhere;line-height:1.4}
   #cf51Panel{box-sizing:border-box;overscroll-behavior:contain}
@@ -85,7 +90,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
       <div class="cf-up-actions"><button id="cfSiteSave" type="button">Сохранить</button><button id="cfSiteClearToken" type="button">Удалить новый токен</button></div>
     </div></details>`;updateDock.append(updateBody);footer.append(updateDock);
   const panel=document.createElement('aside');panel.id='cf51Panel';panel.hidden=true;panel.setAttribute('aria-label','ClipForge — версия и подключение');
-  panel.innerHTML=`<div class="cf51-row"><h3 id="cf51Heading">ClipForge</h3><button type="button" id="cf51Close">Закрыть</button></div>
+  panel.innerHTML=`<div class="cf51-row cf51-heading-row"><h3 id="cf51Heading">ClipForge</h3><button type="button" id="cf51Close">Закрыть</button></div>
     <section id="cf51LicenseSection" hidden>
       <strong>Лицензия CLIENT</strong><div id="cf51LicenseInfo" role="status"></div><div id="cfLicenseCountdown" role="status"></div>
       <label>Лицензионный ключ CF-…<input id="cfCloudCode" autocomplete="off" spellcheck="false" type="password" placeholder="Вставьте полученный ключ"></label>
