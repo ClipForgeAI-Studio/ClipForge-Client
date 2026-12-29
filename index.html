@@ -10,7 +10,7 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
 #cf43Splash{position:fixed!important;inset:0!important;z-index:10000!important;display:grid!important;place-items:center!important;background:var(--cf-bg,#101114)!important;color:var(--cf-ink,#eef0f5)!important;pointer-events:auto!important;transition:none!important}
 #cf43Splash>div{text-align:center}#cf43Splash svg{color:var(--cf-accent,#a5a8ff)!important}#cf43Splash strong{display:block;font-size:24px}#cf43Splash small{display:block;color:var(--cf-muted,#a0a5b2)!important}.cf43-load{width:210px;height:4px;background:var(--cf-track,#292c35)!important;margin:20px auto;border-radius:6px;overflow:hidden}.cf43-load:after{content:'';display:block;width:45%;height:100%;background:var(--cf-accent,#a5a8ff)!important}
 </style><script>document.documentElement.classList.add('cf469-loading');</script>
-<script src="themes.js?v=7.1.3"></script>
+<script src="themes.js?v=7.1.4"></script>
 <script src="https://cdn.tailwindcss.com"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
@@ -1372,6 +1372,7 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
         });
 
         row.querySelector('[data-del]')?.addEventListener('click', () => {
+          if(window.cfAutoBusy?.())return showToast('Остановите нарезку перед изменением эталонов');
           state.referenceBumpers = state.referenceBumpers.filter((item) => item.id !== bmp.id);
           saveSettings();
           renderBumpersList();
@@ -1384,6 +1385,7 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
 
     /** Добавляет заставку (вручную или из загруженного файла) и пересобирает клипы. */
     async function addReferenceBumper(startSec, durationSec, name, kind = 'manual', signatures = []) {
+      if(window.cfAutoBusy?.())return showToast('Остановите нарезку перед изменением эталонов');
       const safeStart = Math.max(0, Math.min(Math.max(0, state.duration - 0.5), Number(startSec) || 0));
       const safeDur = Math.max(0.5, Math.min(120, Number(durationSec) || 3));
       const bumper = {
@@ -2138,16 +2140,13 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
         const badge = document.getElementById('videoStatusBadge');
         if (badge) badge.textContent = 'Демо-поток (120 сек)';
         syncUiFromState();
-        analyzeVideoEvents().then(() => {
-          buildClipsFromState();
-          renderCanvasFrame();
-          showToast('Включён демо-поток');
-        });
+        state.detectedEvents=[];if(state.mode==='auto')for(const b of state.referenceBumpers)b.matches=[];
+        buildClipsFromState();renderCanvasFrame();showToast('Включён демо-поток');
       });
 
       document.getElementById('btnResetSettings')?.addEventListener('click', () => {
+        window.cfResetAutoSource?.();window.cfStopAI?.();
         try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
-        state.mode = 'auto';
         state.aspectRatio = '9:16'; state.cropBars=true; state.frameFit='contain';
         state.blurEnabled = true;
         state.blurAmount = 24;
@@ -2173,8 +2172,9 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
       document.getElementById('sourceVideoInput')?.addEventListener('change', (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
-        window.cfStopScan?.();window.cfStopScene?.();window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;const sourceEpoch=window.cfSourceEpoch;
-        window.cfBumperSource=null;state.hasCustomVideo=false;state.clips=[];state.activeClipId='';for(const b of state.referenceBumpers)b.matches=[];renderClipCards();
+        if(state.mode==='auto'){window.cfResetAutoSource?.();for(const b of state.referenceBumpers)b.matches=[];}
+        window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;const sourceEpoch=window.cfSourceEpoch;
+        state.hasCustomVideo=false;state.clips=[];state.activeClipId='';renderClipCards();
         window.cfLoad?.("Открытие видео: "+file.name);
         canvasReadBlocked = false;
         isAnalyzing = false;
@@ -2568,13 +2568,14 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
       'use strict';
       const previousBuild = buildClipsFromState;
       let scanJob = null;
-      let lastScanKey = '';
+      let lastScanKey = '',lastScanResults=null;
       let scanSerial = 0,scanController=null,scanId=null;
       window.cfStopScan=()=>{scanSerial++;if(!scanJob)return;scanController?.abort();if(scanId)fetch('/api/analysis/cancel?id='+scanId,{method:'POST'}).catch(()=>{});scanJob=null;scanController=null;scanId=null;lastScanKey='';window.autoScanning=false;window.cfCancelAutoUI?.();progress('Анализ остановлен');};
       const progress = message => {
         const el = document.getElementById('analysisProgressText');
         if (el) el.textContent = message;
-        if(window.autoScanning && !window.cfUploading) window.cfPhase?.(message);
+        if(window.autoScanning && !window.cfUploading && state.mode==='auto') window.cfPhase?.(message);
+        window.cfUpdateAutoIndicator?.(message);
       };
       const finite = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 
@@ -2602,18 +2603,18 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
         if (video.readyState < 2) await waitFor(video, 'loadeddata');
       }
 
-      async function scanReferences() {
-        const src = sourceVideoEl.currentSrc || sourceVideoEl.src;
-        const refs = state.referenceBumpers.filter(b => b.kind !== 'manual' && (b.signatures?.length || b.id==='builtin-ad')); 
-        const key = JSON.stringify([src, state.duration, state.sensitivityPct,
-          refs.map(b => [b.id, (b.signatures||[]).length])]);
-        if (key === lastScanKey) return;
-        if (scanJob) return scanJob;
-        if (!state.hasCustomVideo || !src || !refs.length) {
-          for (const b of state.referenceBumpers) if (b.kind !== 'manual') b.matches = [];
-          lastScanKey = key;
-          progress(state.hasCustomVideo ? 'Загрузите эталоны или задайте таймкоды' : 'Загрузите видео');
-          return;
+      const scanContext=()=>({src:sourceVideoEl.getAttribute('src')||sourceVideoEl.src,file:aiFile,duration:state.duration,sensitivity:state.sensitivityPct,hasVideo:state.hasCustomVideo});
+      const applyMatches=matches=>{for(const b of state.referenceBumpers)if(b.kind!=='manual')b.matches=matches[b.id]||[];};
+      async function scanReferences(context=scanContext()) {
+        const {src,file:sourceFile,duration:sourceDuration,sensitivity,hasVideo}=context;
+        const all=state.referenceBumpers.map(b=>({...b,matches:[]}));
+        const refs=all.filter(b => b.kind !== 'manual' && (b.signatures?.length || b.id==='builtin-ad'));
+        const key=JSON.stringify([src,sourceDuration,sensitivity,refs.map(b=>[b.id,(b.signatures||[]).length])]);
+        if(key===lastScanKey&&lastScanResults)return {...lastScanResults,refs:all};
+        if(scanJob)throw Error('Другой анализ заставок уже выполняется');
+        if(!hasVideo||!src||!refs.length){
+          progress(hasVideo?'Загрузите эталоны или задайте таймкоды':'Загрузите видео');
+          return {matches:{},refs:all};
         }
         const serial = ++scanSerial; window.autoScanning=true;const controller=new AbortController();scanController=controller;
         scanJob = (async () => {
@@ -2664,18 +2665,17 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
           }
           try {
             if (location.protocol !== 'file:') {
-              const file = aiFile || await (await fetch(src)).blob();
+              const file = sourceFile || await (await fetch(src)).blob();
               if(serial!==scanSerial)throw Error('Анализ отменён');const id = (crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''));scanId=id;
-              const meta = new TextEncoder().encode(JSON.stringify({duration:state.duration, sensitivity:state.sensitivityPct, refs:refs.map(b=>({id:b.id,duration:b.duration,ad:b.id==='builtin-ad'||/спонсор|реклама/i.test(b.name),signatures:(b.signatures||[]).map(v=>Array.from(v))}))}));
+              const meta = new TextEncoder().encode(JSON.stringify({duration:sourceDuration, sensitivity, refs:refs.map(b=>({id:b.id,duration:b.duration,ad:b.id==='builtin-ad'||/спонсор|реклама/i.test(b.name),signatures:(b.signatures||[]).map(v=>Array.from(v))}))}));
               const head = new ArrayBuffer(4); new DataView(head).setUint32(0,meta.length);
-              const poll = setInterval(async()=>{try{const r=await fetch('/api/auto-progress/'+id);const j=await r.json();if(j.message&&serial===scanSerial)progress(j.message);}catch(_){}},700);
+              const poll = setInterval(async()=>{try{const r=await fetch('/api/auto-progress/'+id);const j=await r.json();if(j.message&&serial===scanSerial&&scanId===id&&scanJob)progress(j.message);}catch(_){}},700);
               let data;
               try { const r=await fetch('/api/auto-scan/'+id,{method:'POST',body:new Blob([head,meta,file]),signal:controller.signal,cfBackground:true}); data=await r.json(); if(!r.ok)throw Error(data.error); } finally {clearInterval(poll);}
-              if(serial!==scanSerial||src !== (sourceVideoEl.currentSrc || sourceVideoEl.src))throw Error('Видео изменено. Повторите анализ');
-              for(const b of state.referenceBumpers)if(b.kind!=='manual')b.matches=data.matches[b.id]||[];
-              state.detectedEvents=[];lastScanKey=key;
-              progress('Готово. Совпадений: '+refs.reduce((n,b)=>n+b.matches.length,0));
-              return;
+              if(serial!==scanSerial)throw Error('Анализ отменён');
+              const matches=data.matches||{};lastScanKey=key;lastScanResults={matches};
+              progress('Готово. Совпадений: '+refs.reduce((n,b)=>n+(matches[b.id]||[]).length,0));
+              return {matches,refs:all};
             }
             progress('Подготовка анализа…');
             const metadata = waitFor(video, 'loadedmetadata');
@@ -2685,7 +2685,7 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
             const duration = video.duration;
             if (!Number.isFinite(duration) || duration <= 0) throw new Error('Не определена длительность видео');
             const step = duration > 1800 ? .5 : .25;
-            const threshold = .88 - Math.max(1, Math.min(100, finite(state.sensitivityPct, 45))) / 100 * .24;
+            const threshold = .88 - Math.max(1, Math.min(100, finite(sensitivity, 45))) / 100 * .24;
             const groups = new Map(refs.map(b => [b.id, []]));
             const active = new Map();
             function close(b, nextTime) {
@@ -2695,7 +2695,7 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
               active.delete(b.id);
             }
             for (let time = 0; time < duration; time += step) {
-              if (serial!==scanSerial||src !== (sourceVideoEl.currentSrc || sourceVideoEl.src)) throw new Error('Видео изменено. Повторите анализ');
+              if(serial!==scanSerial)throw Error('Анализ отменён');
               await seek(video, time);
               const pair = framePair();
               for (const b of refs) {
@@ -2728,12 +2728,10 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
               }
               results.set(b.id, matches);
             }
-            if (serial === scanSerial && src === (sourceVideoEl.currentSrc || sourceVideoEl.src)) {
-              for (const b of refs) b.matches = results.get(b.id);
-              state.detectedEvents = [];
-              lastScanKey = key;
-              progress(`Готово. Совпадений: ${[...results.values()].reduce((n, a) => n + a.length, 0)}`);
-            }
+            if(serial!==scanSerial)throw Error('Анализ отменён');
+            const matches=Object.fromEntries(results);lastScanKey=key;lastScanResults={matches};
+            progress(`Готово. Совпадений: ${[...results.values()].reduce((n, a) => n + a.length, 0)}`);
+            return {matches,refs:all};
           } catch (error) {
             if(serial!==scanSerial)throw error;
             lastScanKey = '';
@@ -2744,28 +2742,26 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
             video.pause(); video.removeAttribute('src'); video.load();
           }
         })();
-        try { await scanJob; } finally { if(serial===scanSerial){scanJob = null;scanController=null;scanId=null;window.autoScanning=false;} }
+        try { return await scanJob; } finally { if(serial===scanSerial){scanJob = null;scanController=null;scanId=null;window.autoScanning=false;} }
       }
 
-      matchReferenceBumpersInMainVideo = scanReferences;
-      analyzeVideoEvents = async function () {
-        // Смена сцены, чёрный кадр и неподвижный план сами по себе не являются заставкой.
-        state.detectedEvents = [];
-        const serial=scanSerial,epoch=window.cfSourceEpoch;
-        if(window.presetReady) await window.presetReady;
-        if(window.cfEnsureRefs && !await window.cfEnsureRefs()) throw Error("Не все эталоны заставок загружены: "+(window.cfRefsError?.()||"проверьте связь с сервером и повторите анализ."));
-        if(serial!==scanSerial||epoch!==window.cfSourceEpoch)throw Error('Анализ отменён');
-        await scanReferences();
+      matchReferenceBumpersInMainVideo = async()=>{const context=scanContext(),data=await scanReferences(context);if(state.mode==='auto'&&aiFile===context.file)applyMatches(data.matches);};
+      analyzeVideoEvents = async function (job=null) {
+        const context=job||scanContext(),serial=scanSerial,epoch=window.cfSourceEpoch;
+        if(!job)state.detectedEvents=[];
+        if(window.presetReady)await window.presetReady;
+        if(window.cfEnsureRefs&&!await window.cfEnsureRefs())throw Error("Не все эталоны заставок загружены: "+(window.cfRefsError?.()||"проверьте связь с сервером и повторите анализ."));
+        if(serial!==scanSerial||(!job&&epoch!==window.cfSourceEpoch))throw Error('Анализ отменён');
+        const data=await scanReferences(context);
+        if(job)return data;
+        if(epoch===window.cfSourceEpoch&&aiFile===context.file)applyMatches(data.matches);
         return [];
       };
 
-      buildClipsFromState = function () {
-        if (state.mode !== 'auto') return previousBuild();
-        const plan=window.cfGetAutoPlan?.();if(window.cfAutoKind?.()==='bumper'&&state.hasCustomVideo&&!window.cfNightRunning&&!window.cfProjectRestoring&&window.cfBumperSource!==aiFile){state.clips=[];state.activeClipId='';renderClipCards();updateActiveClipLabel();return;}if(plan!==null&&plan!==undefined&&!window.cfNightRunning){state.clips=plan;if(!plan.some(c=>c.id===state.activeClipId))state.activeClipId=plan[0]?.id||'';renderClipCards();updateActiveClipLabel();return;}
-        const duration = Math.max(0, finite(state.duration, 0));
-        const threshold = Math.max(1, finite(state.minDurationSec, 61));
+      // Pure bumper planner: the same cutting rules, operating on the job's source duration.
+      window.cfBumperPlan=function(duration,threshold,referenceBumpers){
         const markers = [];
-        for (const b of state.referenceBumpers) {
+        for(const b of referenceBumpers){
           const ad = b.id === 'builtin-ad' || /спонсор|реклама/i.test(b.name || '');
           const intervals = b.kind === 'manual' ? [{start:b.start,end:Number(b.start)+Number(b.duration)}] : (b.matches || []);
           for (const m of intervals) {
@@ -2787,6 +2783,14 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
         }
         keep(duration);
         if(length<threshold&&clips.length&&parts.length){const prev=clips.at(-1);prev.parts.push(...parts);prev.end=parts.at(-1).end;prev.length+=length;}else flush();
+        return clips;
+      };
+      buildClipsFromState = function () {
+        if (state.mode !== 'auto') return previousBuild();
+        const plan=window.cfGetAutoPlan?.();if(window.cfAutoKind?.()==='bumper'&&state.hasCustomVideo&&!window.cfNightRunning&&!window.cfProjectRestoring&&window.cfBumperSource!==aiFile){state.clips=[];state.activeClipId='';renderClipCards();updateActiveClipLabel();return;}if(plan!==null&&plan!==undefined&&!window.cfNightRunning){state.clips=plan;if(!plan.some(c=>c.id===state.activeClipId))state.activeClipId=plan[0]?.id||'';renderClipCards();updateActiveClipLabel();return;}
+        const duration = Math.max(0, finite(state.duration, 0));
+        const threshold = Math.max(1, finite(state.minDurationSec, 61));
+        const clips=window.cfBumperPlan(duration,threshold,state.referenceBumpers);
         state.clips = clips;
         if (!clips.some(c => c.id === state.activeClipId)) state.activeClipId = clips[0]?.id || '';
         renderClipCards(); updateActiveClipLabel();
@@ -2842,8 +2846,8 @@ function resetAIOutputs(){aiGet('aiTrackResult').hidden=true;aiGet('aiTrackChoic
 buildClipsFromState=function(){if(state.mode!=='ai')return aiOldBuild();state.clips=aiClips;if(!aiClips.some(c=>c.id===state.activeClipId))state.activeClipId=aiClips[0]?.id||'';renderClipCards();updateActiveClipLabel();};
 aiGet('tabModeAI').onclick=()=>{if(state.mode!=='ai')switchMode('ai');};
 function clearAI(){window.cfStopAI?.();aiGeneration++;aiClips=[];aiGet('aiReasons').replaceChildren();resetAIOutputs();aiGet('aiStatus').textContent='';if(state.mode==='ai')buildClipsFromState();}
-aiGet('sourceVideoInput').addEventListener('change',e=>{aiFile=e.target.files[0]||null;clearAI();},true);
-aiGet('btnUseDemoStream').addEventListener('click',()=>{aiFile=null;clearAI();});
+aiGet('sourceVideoInput').addEventListener('change',e=>{if(!e.target.files[0])return;aiFile=e.target.files[0];if(state.mode==='ai')clearAI();},true);
+aiGet('btnUseDemoStream').addEventListener('click',()=>{aiFile=null;if(state.mode==='ai')clearAI();});
 aiGet('aiAutoLength').onchange=e=>{for(const id of ['aiMin','aiMax'])aiGet(id).disabled=e.target.checked;};
 function aiOutputClip(){
  if(state.mode!=='ai'||!state.hasCustomVideo)return null;
@@ -2887,7 +2891,7 @@ aiGet('aiModelRefresh').onclick=refreshModelManager;aiGet('aiModelRelease').oncl
 aiGet('aiRemoveTrack').onclick=()=>{const clip=getActiveClip();if(!aiClips.includes(clip)||!clip.reframe)return;delete clip.reframe;delete clip.reframeKind;aiEffectApplied('Кадрирование снято');};
 aiGet('aiRemoveCaptions').onclick=()=>{const clip=getActiveClip();if(!aiClips.includes(clip)||!clip.captions)return;delete clip.captions;aiEffectApplied('Субтитры сняты');};
 aiGet('aiRun').onclick=async()=>{
- const status=aiGet('aiStatus'),btn=aiGet('aiRun'),opts=aiRead();if(btn.disabled)return;
+ const status=aiGet('aiStatus'),btn=aiGet('aiRun'),opts=aiRead();if(btn.disabled)return;if(window.cfAutoBusy?.()){status.textContent='Автонарезка работает в фоне. Дождитесь её окончания.';return;}
  if(!aiFile){status.textContent='Загрузите видео';return;}
  if(location.protocol==='file:'){status.textContent='Запустите START.bat';return;}
  if(!Object.values(opts).some(Boolean)){status.textContent='Выберите хотя бы один инструмент';return;}
@@ -3000,20 +3004,20 @@ function cfMediaName(source,part=null,extension='.mp4'){
 async function cfAvailableDownloadName(dir,name){const stem=name.replace(/\.mp4$/i,'');for(let i=1;;i++){const candidate=i===1?name:stem+' ('+i+').mp4';try{await dir.getFileHandle(candidate)}catch(e){if(e.name==='NotFoundError')return candidate;if(e.name!=='TypeMismatchError')throw e;}}}
 function cfPartNumber(clip){const clips=state.clips||[];const i=clips.indexOf(clip);return clips.length>1&&i>=0?i+1:null;}
 document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(a){const u=new URL(a.href,location.href);if(u.origin===location.origin&&/^\/api\/download\/[a-f0-9]{32}$/.test(u.pathname))a.removeAttribute('download');}},true);
-</script><script src="editor.js?v=7.1.3"></script>
+</script><script src="editor.js?v=7.1.4"></script>
 <script>
 (()=>{
  const tabs=new Map(), original=switchMode, input=document.getElementById('sourceVideoInput'), badge=document.getElementById('videoStatusBadge');
  const keys=['duration','hasCustomVideo','currentTime','manualSplits','manualRangeStart','manualRangeEnd','clips','activeClipId','detectedEvents'];
- const busy=()=>window.sourceLoading||window.autoScanning||document.getElementById('aiRun').disabled;
  function snapshot(){const data={};for(const k of keys)data[k]=state[k];return {data,src:sourceVideoEl.getAttribute('src'),file:aiFile,badge:(window.cfOriginalText?.(badge)||badge.textContent)};}
  function empty(){return {data:{duration:120,hasCustomVideo:false,currentTime:0,manualSplits:[],manualRangeStart:0,manualRangeEnd:120,clips:[],activeClipId:'',detectedEvents:[]},src:null,file:null,badge:'Загрузите видео для этой вкладки'};}
- switchMode=function(mode){if(mode===state.mode)return original(mode);if(window.cfNightRunning||window.cfBatchRunning){if(!window.cfNightRunning)return showToast('Дождитесь пакетной обработки');}else{window.cfCancelAllAnalysis?.();window.cfCancelAutoUI?.();window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;window.sourceLoading=false;}
+ // A workspace change is navigation, not a source change. Only cancel legacy AI on leaving its own tab.
+ switchMode=function(mode){if(mode===state.mode)return original(mode);if(window.cfNightRunning||window.cfBatchRunning){if(!window.cfNightRunning)return showToast('Дождитесь пакетной обработки');}else{if(window.sourceLoading)return showToast('Дождитесь открытия видео');if(state.mode==='ai')window.cfStopAI?.();window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;}
   window.cfLoadReset?.();sourceVideoEl.pause();state.isPlaying=false;tabs.set(state.mode,snapshot());const target=tabs.get(mode)||empty();
   sourceVideoEl.onloadedmetadata=null;sourceVideoEl.onloadeddata=null;sourceVideoEl.onerror=null;
   Object.assign(state,target.data);aiFile=target.file;badge.textContent=target.badge;input.value='';
-  if(target.src){sourceVideoEl.src=target.src;sourceVideoEl.addEventListener('loadedmetadata',()=>{seekSourceVideo(target.data.currentTime);renderCanvasFrame();},{once:true});}else sourceVideoEl.removeAttribute('src');
-  sourceVideoEl.load();window.restoringMode=true;try{original(mode);syncUiFromState();}finally{window.restoringMode=false;}
+  if(target.src){sourceVideoEl.src=target.src;sourceVideoEl.addEventListener('loadedmetadata',()=>{if(state.mode===mode&&aiFile===target.file&&sourceVideoEl.getAttribute('src')===target.src){seekSourceVideo(target.data.currentTime);renderCanvasFrame();}},{once:true});}else sourceVideoEl.removeAttribute('src');
+  sourceVideoEl.load();window.restoringMode=true;try{original(mode);state.currentTime=target.data.currentTime;syncUiFromState();}finally{window.restoringMode=false;}
   if(!target.data.hasCustomVideo){state.clips=[];state.activeClipId='';renderClipCards();updateActiveClipLabel();}
   else if(Array.isArray(target.data.clips)){
     state.clips=target.data.clips;state.activeClipId=target.data.activeClipId;
@@ -3021,15 +3025,29 @@ document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(a
     if(mode==='manual')window.cfRestoreManualProject?.(state.clips,state.activeClipId);
     renderClipCards();updateActiveClipLabel();renderCanvasFrame();
   }
+  if(mode==='auto')window.cfRestoreAutoProgress?.();
+ };
+ // Results are committed only to the auto workspace that owns their source.
+ window.cfAutoOwnsSource=file=>!!file&&(state.mode==='auto'?aiFile===file:tabs.get('auto')?.file===file);
+ window.cfCommitAutoClips=(file,clips)=>{
+  if(!window.cfAutoOwnsSource(file))return false;
+  if(state.mode==='auto'){
+   state.clips=clips;if(!clips.some(c=>c.id===state.activeClipId))state.activeClipId=clips[0]?.id||'';const selected=clips.find(c=>c.id===state.activeClipId);if(selected?.parts&&!selected.parts.some(part=>state.currentTime>=part.start&&state.currentTime<part.end)){state.currentTime=selected.start;seekSourceVideo(selected.start);}
+   renderBumpersList();renderClipCards();updateActiveClipLabel();renderCanvasFrame();saveSettings();
+  }else{
+   const target=tabs.get('auto');target.data.clips=clips;
+   if(!clips.some(c=>c.id===target.data.activeClipId))target.data.activeClipId=clips[0]?.id||'';const selected=clips.find(c=>c.id===target.data.activeClipId);if(selected?.parts&&!selected.parts.some(part=>target.data.currentTime>=part.start&&target.data.currentTime<part.end))target.data.currentTime=selected.start;
+  }
+  return true;
  };
  const remove=document.createElement('button');remove.type='button';remove.className='cf-remove-video';remove.textContent='🗑';remove.title='Удалить видео из текущей вкладки';remove.setAttribute('aria-label',remove.title);badge.after(remove);
  function refreshRemove(){remove.hidden=!state.hasCustomVideo&&!aiFile&&!sourceVideoEl.getAttribute('src');remove.disabled=!!(window.cfNightRunning||window.cfBatchRunning);}
- remove.onclick=()=>{if(window.cfNightRunning||window.cfBatchRunning)return showToast('Остановите очередь перед удалением');window.cfCancelAllAnalysis?.();window.cfCancelAutoUI?.();window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;window.sourceLoading=false;window.cfClearAutoPlan?.();window.cfBumperSource=null;sourceVideoEl.pause();state.isPlaying=false;sourceVideoEl.onloadedmetadata=null;sourceVideoEl.onloadeddata=null;sourceVideoEl.onerror=null;const src=sourceVideoEl.getAttribute('src');sourceVideoEl.removeAttribute('src');sourceVideoEl.load();if(src?.startsWith('blob:'))URL.revokeObjectURL(src);const target=empty();Object.assign(state,target.data);aiFile=null;input.value='';if(state.mode==='ai')clearAI();if(state.mode==='auto')for(const b of state.referenceBumpers)b.matches=[];badge.textContent=target.badge;tabs.set(state.mode,empty());window.cfLoadReset?.();syncUiFromState();state.clips=[];state.activeClipId='';renderBumpersList();renderClipCards();updateActiveClipLabel();renderCanvasFrame();refreshRemove();showToast('Видео удалено из вкладки');};
+ remove.onclick=()=>{if(window.cfNightRunning||window.cfBatchRunning)return showToast('Остановите очередь перед удалением');if(state.mode==='auto')window.cfResetAutoSource?.();if(state.mode==='ai')window.cfStopAI?.();window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;window.sourceLoading=false;sourceVideoEl.pause();state.isPlaying=false;sourceVideoEl.onloadedmetadata=null;sourceVideoEl.onloadeddata=null;sourceVideoEl.onerror=null;const src=sourceVideoEl.getAttribute('src');sourceVideoEl.removeAttribute('src');sourceVideoEl.load();if(src?.startsWith('blob:'))URL.revokeObjectURL(src);const target=empty();Object.assign(state,target.data);aiFile=null;input.value='';if(state.mode==='ai')clearAI();if(state.mode==='auto')for(const b of state.referenceBumpers)b.matches=[];badge.textContent=target.badge;tabs.set(state.mode,empty());window.cfLoadReset?.();syncUiFromState();state.clips=[];state.activeClipId='';renderBumpersList();renderClipCards();updateActiveClipLabel();renderCanvasFrame();refreshRemove();showToast('Видео удалено из вкладки');};
  new MutationObserver(refreshRemove).observe(badge,{childList:true,characterData:true,subtree:true});setInterval(refreshRemove,300);refreshRemove();
  input.addEventListener('click',e=>{if(window.cfNightRunning||window.cfBatchRunning){e.preventDefault();showToast('Остановите очередь перед заменой видео');}},true);
- document.getElementById('btnUseDemoStream').addEventListener('click',e=>{if(window.cfNightRunning||window.cfBatchRunning){e.stopImmediatePropagation();showToast('Остановите очередь перед заменой видео');}else{window.cfCancelAllAnalysis?.();window.cfCancelAutoUI?.();window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;window.sourceLoading=false;}},true);
+ document.getElementById('btnUseDemoStream').addEventListener('click',e=>{if(window.cfNightRunning||window.cfBatchRunning){e.stopImmediatePropagation();showToast('Остановите очередь перед заменой видео');}else{if(state.mode==='auto')window.cfResetAutoSource?.();if(state.mode==='ai')window.cfStopAI?.();window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;window.sourceLoading=false;}},true);
 })();
-</script><script src="batch.js?v=7.1.3"></script><script src="pro.js?v=7.1.3"></script><script>window.cfMountThemePickers?.();</script><script>
+</script><script src="batch.js?v=7.1.4"></script><script src="pro.js?v=7.1.4"></script><script>window.cfMountThemePickers?.();</script><script>
 (()=>{const $=id=>document.getElementById(id);let seq=0;window.cfLoadReset=()=>{$('cfLoadPanel').classList.add('hidden');};window.cfLoad=(text,pct=null,error=false)=>{window.cfLoadFailed=error;$('cfLoadPanel').classList.remove('hidden');$('cfLoadText').textContent=text;$('cfLoadPct').textContent=pct===null?'':Math.round(pct)+'%';const b=$('cfLoadBar');b.hidden=error;if(pct===null)b.removeAttribute('value');else b.value=pct;};window.cfPhase=text=>{const m=String(text).match(/(\d+(?:\.\d+)?)%/);window.cfLoad(text,m?Math.min(100,Number(m[1])):null);};const original=window.fetch.bind(window);window.fetch=function(url,opts){const path=typeof url==='string'?url:'';if(opts?.cfBackground||opts?.method!=='POST'||!(opts.body instanceof Blob)||!/^\/api\/(auto-scan\/|analyze\?|export$|waveform$|titles$)/.test(path))return original(url,opts);const id=++seq;window.cfUploading=true;const label=path.includes('waveform')?'Загрузка для звуковой волны':path.includes('export')?'Загрузка для экспорта':'Загрузка видео на локальный сервер';window.cfLoad(label,0);return new Promise((resolve,reject)=>{const x=new XMLHttpRequest();x.open('POST',url);x.responseType='arraybuffer';x.upload.onprogress=e=>{if(id===seq&&e.lengthComputable)window.cfLoad(label,100*e.loaded/e.total);};x.upload.onload=()=>{if(id===seq){window.cfUploading=false;window.cfLoad('Файл передан. '+(path.includes('export')?'Подготовка экспорта…':'Обработка…'));}};x.onload=()=>{if(id===seq){window.cfUploading=false;if(x.status>=400)window.cfLoad('Ошибка обработки',null,true);else if(path.includes('export'))window.cfLoad('Видео передано для экспорта',100);else if(path.includes('waveform'))window.cfLoad('Звуковая волна готова',100);else window.cfLoad('Обработка завершена',100);}resolve(new Response(x.response,{status:x.status,statusText:x.statusText,headers:{'Content-Type':x.getResponseHeader('Content-Type')||'application/json'}}));};x.onerror=x.onabort=()=>{if(id===seq){window.cfUploading=false;window.cfLoad('Передача прервана',null,true);}reject(Error('Ошибка передачи видео'));};x.send(opts.body);});};$('btnUseDemoStream').addEventListener('click',()=>window.cfLoadReset());})();
 </script><script>
 (()=>{
@@ -3634,20 +3652,23 @@ const b=document.createElement('button');b.type='button';b.id='tabModePower';b.t
  const bulk=button('Остановить все экспорты',stopAll,true);bulk.hidden=true;head.append(bulk);panel.append(head);
  const summary=document.createElement('p');summary.className='text-sm text-slate-400';panel.append(summary);
  const sleepHint=document.createElement('p');sleepHint.className='text-sm text-slate-400';panel.append(sleepHint);const groups=document.createElement('div');groups.className='cf-task-groups';panel.append(groups);host.append(panel);
- const sections=new Map(),cards=new Map();let busy=false,timer=0;
- for(const [kind,name] of [['export','Экспорт видео'],['preview','Подготовка превью'],['youtube','YouTube']]){
-  const block=document.createElement('section');block.className='cf-task-section';const h=document.createElement('h3');h.textContent=name;h.className='font-bold mb-2';const list=document.createElement('div');const empty=document.createElement('p');empty.className='text-sm text-slate-400';empty.textContent='Нет задач';block.append(h,list,empty);groups.append(block);sections.set(kind,{list,empty});
- }
+ const kinds=new Map([['export','Экспорт видео'],['preview','Превью'],['youtube','YouTube']]),cards=new Map();let busy=false,timer=0,filter='all';
+ const filters=document.createElement('div');filters.className='cf-task-filters';groups.append(filters);
+ const list=document.createElement('div');list.className='cf-task-list';groups.append(list);
+ const empty=document.createElement('p');empty.className='cf-task-empty';empty.textContent='Нет задач';groups.append(empty);
+ const filterButtons=new Map();
+ function applyFilter(){for(const [kind,b] of filterButtons)b.setAttribute('aria-pressed',String(kind===filter));let count=0;for(const card of cards.values()){card.row.hidden=filter!=='all'&&card.j.kind!==filter;if(card.row.hidden)closeVideo(card);else count++;}empty.hidden=count>0;}
+ for(const [kind,name] of [['all','Все задачи'],...kinds]){const b=button(name,()=>{filter=kind;applyFilter();});b.className='cf-task-filter';b.setAttribute('aria-pressed',String(kind==='all'));filters.append(b);filterButtons.set(kind,b);}
  const fmt=n=>{let t=Math.max(0,Math.round(Number(n)||0));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0');};
  function setText(el,value){if(el.textContent!==String(value))el.textContent=value;}
  function closeVideo(card){if(!card.video.hidden){card.video.pause();card.video.removeAttribute('src');card.video.load();card.video.hidden=true;}setText(card.watch,'Посмотреть исходник');}
  async function post(path,data){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const j=await r.json();if(!r.ok)throw Error(j.error||'Не удалось отменить');return j;}
  async function stopAll(){if(!confirm('Отменить все активные и ожидающие экспорты? Превью и YouTube не затрагиваются.'))return;bulk.disabled=true;try{await post('/api/export/cancel-all',{});await refresh();}catch(e){alert(e.message);}finally{bulk.disabled=false;}}
  function create(j){
-  const row=document.createElement('article');row.className='cf-task-card';const info=document.createElement('div');
+  const row=document.createElement('article');row.className='cf-task-card';const info=document.createElement('div');info.className='cf-task-info';const type=document.createElement('span');type.className='cf-task-kind';type.textContent=kinds.get(j.kind);
   const name=document.createElement('div');name.className='cf-task-name';const status=document.createElement('p');status.className='text-sm mt-1 text-slate-400';const progress=document.createElement('progress');progress.max=100;
   const metrics=document.createElement('p');metrics.className='text-xs text-slate-400 mt-1';const saved=document.createElement('p');saved.className='text-xs text-slate-400';saved.style.overflowWrap='anywhere';
-  info.append(name,status,progress,metrics,saved);const actions=document.createElement('div');actions.className='cf-task-actions';
+  info.append(type,name,status,progress,metrics,saved);const actions=document.createElement('div');actions.className='cf-task-actions';
   const video=document.createElement('video');video.className='cf-task-video';video.controls=true;video.playsInline=true;video.preload='none';video.hidden=true;
   const card={row,name,status,progress,metrics,saved,video,j};
   const watch=button('Посмотреть исходник',()=>{if(!card.video.hidden){closeVideo(card);return;}video.hidden=false;watch.textContent='Скрыть исходник';video.src='/api/export/source?id='+encodeURIComponent(card.j.id)+'#t='+Math.max(0,Number(card.j.source_start)||0);video.load();video.play().catch(()=>{});});
@@ -3667,11 +3688,14 @@ const b=document.createElement('button');b.type='button';b.id='tabModePower';b.t
  }
  async function refresh(){if(panel.hidden||busy)return;busy=true;
   try{const r=await fetch('/api/mobile/exports',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error('Сервер недоступен');const data=await r.json();if(panel.hidden)return;
-   const jobs=data.jobs||[],seen=new Set(),counts={'export':0,'preview':0,'youtube':0};let queued=0,running=0,done=0,failed=0,cancelled=0;
-   for(const j of jobs){if(j.kind==='export'){if(j.state==='queued')queued++;else if(j.state==='running')running++;else if(j.state==='done')done++;else if(j.cancelled)cancelled++;else if(j.state==='error')failed++;}if(!sections.has(j.kind)||(counts[j.kind]>=100&&!['queued','running'].includes(j.state)))continue;counts[j.kind]++;seen.add(j.id);let card=cards.get(j.id);if(!card){card=create(j);cards.set(j.id,card);sections.get(j.kind).list.append(card.row);}update(card,j);}
+   const jobs=(data.jobs||[]).filter(j=>kinds.has(j.kind)),seen=new Set(),counts={'export':0,'preview':0,'youtube':0};let queued=0,running=0,done=0,failed=0,cancelled=0;
+   // Active work first; all task types use the same card and queue.
+   const ordered=jobs.slice().sort((a,b)=>Number(['queued','running'].includes(b.state))-Number(['queued','running'].includes(a.state)));
+   for(const j of ordered){if(j.cancelled)cancelled++;else if(j.state==='queued')queued++;else if(j.state==='running')running++;else if(j.state==='done')done++;else if(j.state==='error')failed++;if(counts[j.kind]>=100&&!['queued','running'].includes(j.state))continue;counts[j.kind]++;const key=j.kind+':'+j.id;seen.add(key);let card=cards.get(key);if(!card){card=create(j);cards.set(key,card);}
+    const pos=list.children[seen.size-1];if(pos!==card.row)list.insertBefore(card.row,pos||null);update(card,j);}
    for(const [id,card] of cards)if(!seen.has(id)){closeVideo(card);card.row.remove();cards.delete(id);}
-   for(const [kind,section] of sections)section.empty.hidden=counts[kind]>0;
-   summary.textContent='Экспорт: активные '+running+' · В очереди: '+queued+' · Готово: '+done+' · Отменено: '+cancelled+' · Ошибки: '+failed+' · Одно кодирование видео за раз';
+   for(const [kind,b] of filterButtons)setText(b,(kind==='all'?'Все задачи':kinds.get(kind))+' · '+(kind==='all'?seen.size:counts[kind]));
+   applyFilter();summary.textContent='Активные: '+running+' · В очереди: '+queued+' · Готово: '+done+' · Отменено: '+cancelled+' · Ошибки: '+failed;
    const g=data.sleep_guard;setText(sleepHint,g?.error?'Не удалось включить защиту от сна Windows':g?.active?'Автоматический сон ПК заблокирован на время обработки':g?.supported?'Защита от сна включится при обработке':'Защита от сна доступна на Windows.');
    bulk.hidden=!jobs.some(j=>j.kind==='export'&&j.can_cancel&&!j.cancel&&['running','queued'].includes(j.state));
   }catch(e){summary.textContent='Нет связи с сервером. Проверяем повторно…';setText(sleepHint,'Статус защиты от сна неизвестен');bulk.hidden=true;for(const card of cards.values()){card.stop.hidden=true;card.retry.hidden=true;}}finally{busy=false;}}
@@ -4151,7 +4175,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
  .cf-ai-option:has(>input[type=checkbox]),#cfExportShared label.cf-ai-option:has(>input[type=checkbox]){min-height:48px;height:auto!important}
 }
 </style>
-<script src="/edition_ui.js?v=7.1.3"></script>
+<script src="/edition_ui.js?v=7.1.4"></script>
 
 <script id="cf7-cut-tools">
 
@@ -4202,50 +4226,66 @@ window.cfCutPlan=function(duration,kind,options={},scenes=[]){
  const cancel=document.createElement('button');cancel.id='cf7CancelAuto';cancel.type='button';cancel.textContent='Остановить';cancel.disabled=true;run.after(cancel);
  const autoKind=()=>$('cf7CutKind').value;
  window.cfAutoKind=autoKind;let result=null,resultSource=null,sceneController=null,sceneId=null,sceneGeneration=0;
- const setStatus=t=>{progress.textContent=t;window.cfPhase?.(t)};
+ const nav=$('tabModeAuto');
+ window.cfUpdateAutoIndicator=t=>{nav.dataset.cfAutoRunning=String(run.disabled);nav.dataset.cfAutoStatus=t;nav.setAttribute('aria-description',t);};
+ const setStatus=t=>{progress.textContent=t;if(state.mode==='auto'){if(/^Готово/.test(t))window.cfLoad?.(t,100);else if(t==='Анализ остановлен')window.cfLoadReset?.();else window.cfPhase?.(t);}window.cfUpdateAutoIndicator(t)};
+ window.cfRestoreAutoProgress=()=>{if(run.disabled)window.cfPhase?.(progress.textContent);};
+ let locked=[];
+ function setRunning(on){run.disabled=on;cancel.disabled=!on;window.autoScanning=on;nav.dataset.cfAutoRunning=String(on);
+  if(on){locked=[...tools.querySelectorAll('input,select,button'),...refs.querySelectorAll('input,select,button')].filter(el=>!el.disabled);for(const el of locked)el.disabled=true;}
+  else{for(const el of locked)el.disabled=false;locked=[];}
+ }
+ window.cfAutoBusy=()=>run.disabled;
+
  function apply(){const kind=autoKind();refs.hidden=kind!=='bumper';$('cf7SceneSettings').hidden=kind!=='scene';$('cf7LengthSettings').hidden=kind!=='length'&&(kind!=='scene'||$('cf7AnyLength').checked);$('cf7ExcerptSettings').hidden=kind!=='excerpt';run.textContent=kind==='scene'?'Найти сцены':kind==='bumper'?'Найти заставки':'Собрать клипы';}
  window.cfGetAutoPlan=()=>autoKind()!=='bumper'?(resultSource===aiFile&&result?result:[]):null;
  window.cfClearAutoPlan=()=>{result=null;resultSource=null;};
- window.cfStopScene=()=>{if(!sceneController)return;sceneGeneration++;sceneController.abort();fetch('/api/analysis/cancel?id='+sceneId,{method:'POST'}).catch(()=>{});sceneController=null;sceneId=null;window.autoScanning=false;run.disabled=false;cancel.disabled=true;setStatus('Анализ остановлен');};
+ window.cfStopScene=()=>{if(!sceneController)return;sceneGeneration++;sceneController.abort();fetch('/api/analysis/cancel?id='+sceneId,{method:'POST'}).catch(()=>{});sceneController=null;sceneId=null;setRunning(false);setStatus('Анализ остановлен');};
  window.cfCancelAllAnalysis=()=>{window.cfStopScan?.();window.cfStopAI?.();window.cfStopScene?.();};
- cancel.onclick=()=>{window.cfCancelAllAnalysis();window.cfCancelAutoUI();};
+ const stopAuto=()=>{const wasRunning=run.disabled;window.cfStopScan?.();window.cfStopScene();if(wasRunning)window.cfCancelAutoUI();};
+ cancel.onclick=stopAuto;
+ window.cfResetAutoSource=()=>{stopAuto();window.cfBumperSource=null;window.cfClearAutoPlan();progress.textContent='Выберите способ нарезки и запустите анализ.';window.cfUpdateAutoIndicator(progress.textContent);};
  const invalidate=()=>{window.cfStopScene();window.cfStopScan?.();window.cfCancelAutoUI?.();window.cfBumperSource=null;window.cfClearAutoPlan();apply();if(state.mode==='auto')buildClipsFromState();progress.textContent='Настройки изменены. Нажмите кнопку нарезки.';};
  for(const id of ['cf7CutKind','cf7AnyLength','cf7Min','cf7Max','cf7From','cf7To','cf7Sensitivity'])$(id).addEventListener('change',invalidate);
  $('cf7Sensitivity').oninput=()=>$('cf7SensitivityOut').textContent=$('cf7Sensitivity').value+'%';
  $('cf7FromCursor').onclick=()=>{$('cf7From').value=state.currentTime.toFixed(2);invalidate()};
  $('cf7ToCursor').onclick=()=>{$('cf7To').value=state.currentTime.toFixed(2);invalidate()};
  run.addEventListener('click',async e=>{
-  e.stopImmediatePropagation();if(run.disabled)return;
+  e.stopImmediatePropagation();if(run.disabled)return;if($('aiRun').disabled){setStatus('Дождитесь завершения ИИ-анализа');return;}
   if(!state.hasCustomVideo||!aiFile||window.sourceLoading){setStatus('Сначала загрузите видео');return;}
-  const source=aiFile,epoch=window.cfSourceEpoch||0,kind=autoKind(),seq=++sceneGeneration;
-  run.disabled=true;cancel.disabled=false;
+  const source=aiFile,kind=autoKind(),seq=++sceneGeneration;
+  const job={file:source,src:sourceVideoEl.getAttribute('src')||sourceVideoEl.src,duration:state.duration,sensitivity:state.sensitivityPct,hasVideo:true,threshold:state.minDurationSec,options:{any:$('cf7AnyLength').checked,min:$('cf7Min').value,max:$('cf7Max').value,start:$('cf7From').value,end:$('cf7To').value},sceneSensitivity:$('cf7Sensitivity').value};
+  const valid=()=>seq===sceneGeneration&&window.cfAutoOwnsSource(source);
+  setRunning(true);
   try{
    if(kind==='bumper'){
-    setStatus('Поиск заставок…');await analyzeVideoEvents();
-    if(epoch!==(window.cfSourceEpoch||0)||seq!==sceneGeneration||state.mode!=='auto')return;
-    window.cfBumperSource=source;renderBumpersList();buildClipsFromState();renderCanvasFrame();saveSettings();setStatus('Готово: '+state.clips.length+' клипов');return;
+    setStatus('Поиск заставок…');const data=await analyzeVideoEvents(job);
+    if(!valid())return;
+    const refsForJob=data.refs.map(b=>({...b,matches:b.kind==='manual'?[]:data.matches[b.id]||[]}));
+    const clips=window.cfBumperPlan(job.duration,Math.max(1,Number(job.threshold)||61),refsForJob);
+    for(const b of state.referenceBumpers)if(b.kind!=='manual')b.matches=data.matches[b.id]||[];
+    window.cfBumperSource=source;window.cfCommitAutoClips(source,clips);setStatus('Готово: '+clips.length+' клипов');return;
    }
    let scenes=[];
    if(kind==='scene'){
     const controller=new AbortController();sceneController=controller;sceneId=(crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''));window.autoScanning=true;
     setStatus('Передача видео для поиска сцен…');
-    const poll=setInterval(async()=>{try{const p=await(await fetch('/api/analysis/progress?id='+sceneId)).json();if(seq===sceneGeneration)setStatus(p.message)}catch{}},900);
-    try{const r=await fetch('/api/scene-scan?'+new URLSearchParams({id:sceneId,sensitivity:$('cf7Sensitivity').value}),{method:'POST',body:source,signal:controller.signal,cfBackground:true});const j=await r.json();if(!r.ok)throw Error(j.error);scenes=j.scenes||[];}finally{clearInterval(poll);}
+    const id=sceneId;const poll=setInterval(async()=>{try{const p=await(await fetch('/api/analysis/progress?id='+id)).json();if(seq===sceneGeneration&&sceneId===id&&run.disabled&&p.message)setStatus(p.message)}catch{}},900);
+    try{const r=await fetch('/api/scene-scan?'+new URLSearchParams({id:sceneId,sensitivity:job.sceneSensitivity}),{method:'POST',body:source,signal:controller.signal,cfBackground:true});const j=await r.json();if(!r.ok)throw Error(j.error);scenes=j.scenes||[];}finally{clearInterval(poll);if(sceneId===id)sceneId=null;}
    }
-   if(seq!==sceneGeneration||epoch!==(window.cfSourceEpoch||0)||aiFile!==source||state.mode!=='auto')return;
-   result=window.cfCutPlan(state.duration,kind,{any:$('cf7AnyLength').checked,min:$('cf7Min').value,max:$('cf7Max').value,start:$('cf7From').value,end:$('cf7To').value},scenes);resultSource=source;
-   buildClipsFromState();renderCanvasFrame();const tail=(kind==='length'||kind==='scene'&&!$('cf7AnyLength').checked)&&result.at(-1).length<Number($('cf7Min').value)-.01?' · сохранён короткий остаток':'';
+   if(!valid())return;
+   result=window.cfCutPlan(job.duration,kind,job.options,scenes);resultSource=source;
+   window.cfCommitAutoClips(source,result);const tail=(kind==='length'||kind==='scene'&&!job.options.any)&&result.at(-1).length<Number(job.options.min)-.01?' · сохранён короткий остаток':'';
    setStatus('Готово: '+result.length+' клипов'+(kind==='scene'?' · смен сцен: '+scenes.length:'')+tail);
-  }catch(e){if(seq===sceneGeneration&&epoch===(window.cfSourceEpoch||0)){progress.textContent=e.message;window.cfLoad?.(e.message,null,true);}}
-  finally{if(seq===sceneGeneration){run.disabled=false;cancel.disabled=true;sceneController=null;sceneId=null;window.autoScanning=false;}}
+  }catch(e){if(valid()){progress.textContent=e.message;window.cfUpdateAutoIndicator(e.message);if(state.mode==='auto')window.cfLoad?.(e.message,null,true);else showToast('Автонарезка: '+e.message);}}
+  finally{if(seq===sceneGeneration){sceneController=null;sceneId=null;setRunning(false);if(state.mode!=='auto'&&/^Готово/.test(progress.textContent))showToast('Автонарезка: '+progress.textContent);}}
  },true);
- window.cfCancelAutoUI=()=>{sceneGeneration++;run.disabled=false;cancel.disabled=true;progress.textContent='Анализ остановлен';};
+ window.cfCancelAutoUI=()=>{sceneGeneration++;setRunning(false);setStatus('Анализ остановлен');};
  // Clear the old plan before source replacement; no analysis at file opening.
- $('sourceVideoInput').addEventListener('change',()=>{window.cfStopScene();window.cfClearAutoPlan();apply();},true);
- $('btnUseDemoStream').addEventListener('click',()=>{window.cfClearAutoPlan();},true);
+ $('sourceVideoInput').addEventListener('change',e=>{if(state.mode==='auto'&&e.target.files[0])apply();},true);
  const aiCancel=document.createElement('button');aiCancel.type='button';aiCancel.id='cf7CancelAI';aiCancel.textContent='Остановить анализ';aiCancel.hidden=true;$('aiRun').after(aiCancel);aiCancel.onclick=()=>window.cfStopAI();
  document.addEventListener('click',e=>{if(e.target.closest('#btnExportVideo')&&['auto','ai'].includes(state.mode)&&!state.clips.length){e.preventDefault();e.stopImmediatePropagation();showToast('Сначала соберите клипы или переключитесь в Оформление');}},true);
- const quick=document.createElement('button');quick.type='button';quick.textContent='Быстрый поиск (движение + звук)';quick.className='cf7-primary';const aiPanel=$('aiPanel'),aiChoices=$('cfAiChoices'),launch=document.createElement('div');launch.className='cf7-ai-launch';aiPanel.querySelector('h2').after(launch);launch.append(quick,$('aiRun'),aiCancel,$('aiStatus'));const clipOpts=$('aiClipOptions');launch.after(clipOpts);const more=document.createElement('details');more.className='cf7-details';const moreTitle=document.createElement('summary');moreTitle.textContent='Выбор ИИ-инструментов и моделей';more.append(moreTitle);aiChoices.before(more);const aiModel=$('aiModel').closest('label'),aiDevice=$('aiDevice').closest('label'),selectActions=$('aiSelectAll').parentElement;more.append(aiChoices,$('aiPauseSettings'),aiModel,aiDevice,$('aiModelManager'),selectActions);quick.onclick=()=>{if($('aiRun').disabled)return;for(const [k,id] of Object.entries(aiFields))$(id).checked=['motion','audio'].includes(k);aiSettingsChanged();$('aiRun').click();};
+ const quick=document.createElement('button');quick.type='button';quick.textContent='Поиск: движение + звук';quick.title='Быстрый поиск по движению и звуку';quick.className='cf7-primary';quick.id='cf714QuickAI';const aiPanel=$('aiPanel'),aiChoices=$('cfAiChoices'),launch=document.createElement('div');launch.className='cf7-ai-launch';aiPanel.querySelector('h2').after(launch);launch.append(quick,$('aiRun'),aiCancel,$('aiStatus'));const clipOpts=$('aiClipOptions');launch.after(clipOpts);const more=document.createElement('details');more.className='cf7-details';const moreTitle=document.createElement('summary');moreTitle.textContent='Выбор ИИ-инструментов и моделей';more.append(moreTitle);aiChoices.before(more);const aiModel=$('aiModel').closest('label'),aiDevice=$('aiDevice').closest('label'),selectActions=$('aiSelectAll').parentElement;more.append(aiChoices,$('aiPauseSettings'),aiModel,aiDevice,$('aiModelManager'),selectActions);quick.onclick=()=>{if($('aiRun').disabled)return;for(const [k,id] of Object.entries(aiFields))$(id).checked=['motion','audio'].includes(k);aiSettingsChanged();$('aiRun').click();};
  apply();
 })();
 </script>
@@ -4823,6 +4863,36 @@ html.cf72-desktop.cf2-workspace #cfEditorMain>.cf2-quick>.cf74-editor-proxy{min-
 html.cf-android-main #manualModePanel #peOpenManual,html.cf-android-main #peOpenClip{min-height:42px!important}
 html.cf-android-main #manualModePanel .cf74-manual-tools>button{min-height:40px!important}
 html.cf-android-main #manualModePanel .cf74-manual-tools>#tlDelete.cf-trash{min-width:40px!important;min-height:40px!important;width:40px!important;height:40px!important}
+
+</style>
+<style id="cf714-polish">
+/* Keep AI controls on one compact line at ordinary desktop inspector widths. */
+html #aiPanel .cf7-ai-launch :is(#cf714QuickAI,#aiRun,#cf7CancelAI){
+  box-sizing:border-box;display:block;width:100%;min-width:0;max-width:100%;
+  height:auto!important;min-height:34px!important;padding:7px 9px!important;
+  font-size:12px!important;font-weight:650!important;line-height:1.25!important;
+  white-space:normal;overflow-wrap:anywhere;border-radius:7px!important;
+}
+html #aiPanel .cf7-ai-launch #cf7CancelAI[hidden]{display:none!important}
+html #aiPanel .cf7-ai-launch #aiRun{background:var(--studio-panel,#161c25)!important;color:var(--studio-ink,#e5edf1)!important;border:1px solid var(--studio-edge,#39434a)!important}
+html.cf-android-main #aiPanel .cf7-ai-launch :is(#cf714QuickAI,#aiRun,#cf7CancelAI){min-height:40px!important}
+#tabModeAuto[data-cf-auto-running="true"]{position:relative}
+#tabModeAuto[data-cf-auto-running="true"]::after{content:"";position:absolute;right:7px;top:7px;width:7px;height:7px;border-radius:50%;background:var(--studio-accent,#32d19b);box-shadow:0 0 0 3px color-mix(in srgb,var(--studio-accent,#32d19b) 22%,transparent);pointer-events:none}
+#cfExportPage .cf-task-groups{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0}
+#cfExportPage .cf-task-filters{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#cfExportPage .cf-task-filter{min-width:0;min-height:32px;padding:6px 11px!important;line-height:1.25!important;font-size:12px!important;border:1px solid var(--studio-edge,#39434a)!important;border-radius:7px!important;background:var(--studio-panel,#1c1e28)!important;color:var(--studio-ink,#f0effa)!important}
+#cfExportPage .cf-task-filter[aria-pressed="true"]{background:color-mix(in srgb,var(--studio-accent,#35d99a) 14%,var(--studio-panel,#1c1e28))!important;border-color:var(--studio-accent,#35d99a)!important;color:var(--studio-accent,#35d99a)!important}
+#cfExportPage .cf-task-list{display:grid;gap:8px;min-width:0}
+#cfExportPage .cf-task-card{min-width:0;padding:12px;gap:10px;background:color-mix(in srgb,var(--studio-bg,#101116) 45%,var(--studio-panel,#1c1e28));grid-template-columns:minmax(0,1fr)}
+#cfExportPage .cf-task-card+.cf-task-card{margin-top:0}
+#cfExportPage .cf-task-card[hidden],#cfExportPage .cf-task-empty[hidden]{display:none!important}
+#cfExportPage .cf-task-info{min-width:0;display:grid;gap:3px}
+#cfExportPage .cf-task-kind{justify-self:start;font-size:11px;font-weight:700;color:var(--studio-accent,#35d99a);background:color-mix(in srgb,var(--studio-accent,#35d99a) 10%,transparent);border:1px solid var(--studio-edge,#39434a);padding:3px 7px;border-radius:5px;line-height:1.2}
+#cfExportPage .cf-task-name{font-size:14px;line-height:1.4;color:var(--studio-ink,#f0effa)}
+#cfExportPage .cf-task-info p{margin:0;overflow-wrap:anywhere}
+#cfExportPage .cf-task-info p:empty,#cfExportPage .cf-task-actions:not(:has(button:not([hidden]))){display:none}
+#cfExportPage .cf-task-actions button{min-height:30px;padding:6px 10px!important;line-height:1.2!important;font-size:12px!important;border-radius:7px}
+#cfExportPage .cf-task-empty{font-size:13px;color:var(--studio-muted,#a5a8b9);padding:16px 0;text-align:center;border:1px dashed var(--studio-edge,#39434a);border-radius:8px}
 
 </style>
 </body>
