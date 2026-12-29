@@ -10,7 +10,7 @@ html.cf469-loading body>:not(#cf43Splash){visibility:hidden!important}
 #cf43Splash{position:fixed!important;inset:0!important;z-index:10000!important;display:grid!important;place-items:center!important;background:var(--cf-bg,#101114)!important;color:var(--cf-ink,#eef0f5)!important;pointer-events:auto!important;transition:none!important}
 #cf43Splash>div{text-align:center}#cf43Splash svg{color:var(--cf-accent,#a5a8ff)!important}#cf43Splash strong{display:block;font-size:24px}#cf43Splash small{display:block;color:var(--cf-muted,#a0a5b2)!important}.cf43-load{width:210px;height:4px;background:var(--cf-track,#292c35)!important;margin:20px auto;border-radius:6px;overflow:hidden}.cf43-load:after{content:'';display:block;width:45%;height:100%;background:var(--cf-accent,#a5a8ff)!important}
 </style><script>document.documentElement.classList.add('cf469-loading');</script>
-<script src="themes.js?v=7.1.2"></script>
+<script src="themes.js?v=7.1.3"></script>
 <script src="https://cdn.tailwindcss.com"></script>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
@@ -3000,7 +3000,7 @@ function cfMediaName(source,part=null,extension='.mp4'){
 async function cfAvailableDownloadName(dir,name){const stem=name.replace(/\.mp4$/i,'');for(let i=1;;i++){const candidate=i===1?name:stem+' ('+i+').mp4';try{await dir.getFileHandle(candidate)}catch(e){if(e.name==='NotFoundError')return candidate;if(e.name!=='TypeMismatchError')throw e;}}}
 function cfPartNumber(clip){const clips=state.clips||[];const i=clips.indexOf(clip);return clips.length>1&&i>=0?i+1:null;}
 document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(a){const u=new URL(a.href,location.href);if(u.origin===location.origin&&/^\/api\/download\/[a-f0-9]{32}$/.test(u.pathname))a.removeAttribute('download');}},true);
-</script><script src="editor.js?v=7.1.2"></script>
+</script><script src="editor.js?v=7.1.3"></script>
 <script>
 (()=>{
  const tabs=new Map(), original=switchMode, input=document.getElementById('sourceVideoInput'), badge=document.getElementById('videoStatusBadge');
@@ -3029,12 +3029,12 @@ document.addEventListener('click',e=>{const a=e.target.closest?.('a[href]');if(a
  input.addEventListener('click',e=>{if(window.cfNightRunning||window.cfBatchRunning){e.preventDefault();showToast('Остановите очередь перед заменой видео');}},true);
  document.getElementById('btnUseDemoStream').addEventListener('click',e=>{if(window.cfNightRunning||window.cfBatchRunning){e.stopImmediatePropagation();showToast('Остановите очередь перед заменой видео');}else{window.cfCancelAllAnalysis?.();window.cfCancelAutoUI?.();window.cfSourceEpoch=(window.cfSourceEpoch||0)+1;window.sourceLoading=false;}},true);
 })();
-</script><script src="batch.js?v=7.1.2"></script><script src="pro.js?v=7.1.2"></script><script>window.cfMountThemePickers?.();</script><script>
+</script><script src="batch.js?v=7.1.3"></script><script src="pro.js?v=7.1.3"></script><script>window.cfMountThemePickers?.();</script><script>
 (()=>{const $=id=>document.getElementById(id);let seq=0;window.cfLoadReset=()=>{$('cfLoadPanel').classList.add('hidden');};window.cfLoad=(text,pct=null,error=false)=>{window.cfLoadFailed=error;$('cfLoadPanel').classList.remove('hidden');$('cfLoadText').textContent=text;$('cfLoadPct').textContent=pct===null?'':Math.round(pct)+'%';const b=$('cfLoadBar');b.hidden=error;if(pct===null)b.removeAttribute('value');else b.value=pct;};window.cfPhase=text=>{const m=String(text).match(/(\d+(?:\.\d+)?)%/);window.cfLoad(text,m?Math.min(100,Number(m[1])):null);};const original=window.fetch.bind(window);window.fetch=function(url,opts){const path=typeof url==='string'?url:'';if(opts?.cfBackground||opts?.method!=='POST'||!(opts.body instanceof Blob)||!/^\/api\/(auto-scan\/|analyze\?|export$|waveform$|titles$)/.test(path))return original(url,opts);const id=++seq;window.cfUploading=true;const label=path.includes('waveform')?'Загрузка для звуковой волны':path.includes('export')?'Загрузка для экспорта':'Загрузка видео на локальный сервер';window.cfLoad(label,0);return new Promise((resolve,reject)=>{const x=new XMLHttpRequest();x.open('POST',url);x.responseType='arraybuffer';x.upload.onprogress=e=>{if(id===seq&&e.lengthComputable)window.cfLoad(label,100*e.loaded/e.total);};x.upload.onload=()=>{if(id===seq){window.cfUploading=false;window.cfLoad('Файл передан. '+(path.includes('export')?'Подготовка экспорта…':'Обработка…'));}};x.onload=()=>{if(id===seq){window.cfUploading=false;if(x.status>=400)window.cfLoad('Ошибка обработки',null,true);else if(path.includes('export'))window.cfLoad('Видео передано для экспорта',100);else if(path.includes('waveform'))window.cfLoad('Звуковая волна готова',100);else window.cfLoad('Обработка завершена',100);}resolve(new Response(x.response,{status:x.status,statusText:x.statusText,headers:{'Content-Type':x.getResponseHeader('Content-Type')||'application/json'}}));};x.onerror=x.onabort=()=>{if(id===seq){window.cfUploading=false;window.cfLoad('Передача прервана',null,true);}reject(Error('Ошибка передачи видео'));};x.send(opts.body);});};$('btnUseDemoStream').addEventListener('click',()=>window.cfLoadReset());})();
 </script><script>
 (()=>{
 const $=id=>document.getElementById(id), key='cf462-export', tk='cf3-templates';
-const panel=document.createElement('div');panel.id='cfProjectPanel';panel.className='studio-card p-4 space-y-3 text-xs';panel.innerHTML=`<h2 class="font-bold text-cyan-300">Проекты, шаблоны и экспорт</h2><div class="flex flex-wrap gap-2"><button id="pSave">Сохранить проект</button><button id="pLoad" disabled>Открыть проект</button><select id="pList" disabled><option value="" disabled selected data-cf-empty>Нет сохранённых проектов</option></select></div><div class="flex flex-wrap gap-2"><button id="tSave">Сохранить шаблон</button><button id="tLoad" disabled>Применить шаблон</button><select id="tList" disabled><option value="" disabled selected data-cf-empty>Нет сохранённых шаблонов</option></select></div><div class="grid grid-cols-2 sm:grid-cols-4 gap-2"><label>Разрешение<select id="eRes"><option value="source">Как в исходнике</option><option>1080</option><option>720</option><option>1440</option><option>2160</option></select></label><label>FPS<select id="eFps"><option value="source">Как в исходнике</option><option>60</option><option>30</option><option>24</option></select></label><label>Кодек<select id="eCodec"><option value="h264">H.264</option><option value="hevc">H.265</option></select></label><label>Сжатие<select id="eQuality"><option value="auto">Авто (размер исходника)</option><option value="quality">Максимальное качество</option><option value="balanced">Сбалансированное</option><option value="small">Минимальный размер</option><option value="manual">Ручной битрейт</option></select></label></div><label>Битрейт (Мбит/с, 0 = авто) <input id="eRate" type="number" min="0" max="100" value="0"></label><div class="flex flex-wrap gap-2"><button id="cover">Создать обложку выбранного клипа</button><button id="hook">Подобрать начало (по движению)</button></div><div id="pStatus" role="status"></div><div id="coverPreview"></div>`;
+const panel=document.createElement('div');panel.id='cfProjectPanel';panel.className='studio-card p-4 space-y-3 text-xs';panel.innerHTML=`<h2 class="font-bold text-cyan-300">Проекты и шаблоны</h2><div id="pProjectRow" class="flex flex-wrap gap-2"><select id="pList" aria-label="Сохранённые проекты" disabled><option value="" disabled selected data-cf-empty>Нет сохранённых проектов</option></select><button id="pSave">Сохранить проект</button><button id="pLoad" disabled>Открыть проект</button></div><div id="pTemplateRow" class="flex flex-wrap gap-2"><select id="tList" aria-label="Сохранённые шаблоны" disabled><option value="" disabled selected data-cf-empty>Нет сохранённых шаблонов</option></select><button id="tSave">Сохранить шаблон</button><button id="tLoad" disabled>Применить шаблон</button></div><div class="grid grid-cols-2 sm:grid-cols-4 gap-2"><label>Разрешение<select id="eRes"><option value="source">Как в исходнике</option><option>1080</option><option>720</option><option>1440</option><option>2160</option></select></label><label>FPS<select id="eFps"><option value="source">Как в исходнике</option><option>60</option><option>30</option><option>24</option></select></label><label>Кодек<select id="eCodec"><option value="h264">H.264</option><option value="hevc">H.265</option></select></label><label>Сжатие<select id="eQuality"><option value="auto">Авто (размер исходника)</option><option value="quality">Максимальное качество</option><option value="balanced">Сбалансированное</option><option value="small">Минимальный размер</option><option value="manual">Ручной битрейт</option></select></label></div><label>Битрейт (Мбит/с, 0 = авто) <input id="eRate" type="number" min="0" max="100" value="0"></label><div class="flex flex-wrap gap-2"><button id="cover">Создать обложку выбранного клипа</button><button id="hook">Подобрать начало (по движению)</button></div><div id="pStatus" role="status"></div><div id="coverPreview"></div>`;
 $('sourceVideoInput').closest('.studio-card').after(panel);const exportControls=panel.children[3];const rateControl=panel.children[4];const shared=document.createElement('section');shared.id='cfExportShared';shared.className='studio-card p-4 space-y-2 text-xs';shared.innerHTML='<h2 class="font-bold">Общие настройки экспорта</h2>';shared.append(exportControls,rateControl);panel.before(shared);const estimate=document.createElement('div');shared.append(estimate);setInterval(()=>{const d=sourceVideoEl.duration,mode=$('eQuality').value;estimate.textContent=mode==='auto'&&aiFile&&Number.isFinite(d)?'Оценка полного видео: ~'+Math.round(aiFile.size/1048576)+' МБ (не гарантия)':mode==='manual'&&Number.isFinite(d)?'Оценка полного видео: ~'+Math.round((Number($('eRate').value)+.192)*d/8)+' МБ':'Размер зависит от исходника и режима';},1000);window.cfSharedExport=shared;[...panel.querySelectorAll('button,select,input'),...shared.querySelectorAll('select,input')].forEach(e=>e.className='rounded-lg border border-slate-700 bg-slate-800 px-2 py-2 text-slate-100');const msg=t=>$('pStatus').textContent=t;
 const ids=['eRes','eFps','eCodec','eQuality','eRate'];function settings(){return {resolution:$('eRes').value,fps:$('eFps').value,codec:$('eCodec').value,mode:$('eQuality').value,bitrate:Math.max(0,Math.min(100,+$('eRate').value||0))}};try{const x=JSON.parse(localStorage.getItem(key));if(x)ids.forEach((id,i)=>$(id).value=Object.values(x)[i]);}catch{};ids.forEach(id=>$(id).onchange=()=>localStorage.setItem(key,JSON.stringify(settings())));
 const fx=document.createElement('div');fx.className='space-y-2';fx.innerHTML='<h3 class="font-bold">Обработка звука</h3><div class="cf-ai-grid"><label class="cf-ai-option"><input type="checkbox" id="cfDenoise"><span>Шумоподавление</span></label><label class="cf-ai-option"><input type="checkbox" id="cfVoice"><span>Улучшение голоса</span></label><label class="cf-ai-option"><input type="checkbox" id="cfNormalize"><span>Нормализация −16 LUFS</span></label></div><h3 class="font-bold">Цветокоррекция</h3><label>Яркость <input id="cfBrightness" type="range" min="-.4" max=".4" step=".02" value="0"></label><label>Контраст <input id="cfContrast" type="range" min=".5" max="2" step=".05" value="1"></label><label>Насыщенность <input id="cfSaturation" type="range" min="0" max="2" step=".05" value="1"></label><button type="button" id="cfResetEffects">Сбросить эффекты</button><p class="text-xs text-slate-400">Эффекты применяются при серверном экспорте; предпросмотр исходного звука без обработки.</p>';shared.append(fx);
@@ -3065,7 +3065,7 @@ const busy=()=>window.sourceLoading||window.autoScanning||$('aiRun').disabled||w
 function loadFile(f){const dt=new DataTransfer();dt.items.add(f);$('sourceVideoInput').files=dt.files;$('sourceVideoInput').dispatchEvent(new Event('change',{bubbles:true}))}
 const projectLocal=location.hostname==='127.0.0.1'||location.hostname==='localhost';
 $('tSave').parentElement.id='pTemplateRow';
-const pcTools=document.createElement('div');pcTools.id='pPcTools';pcTools.className='space-y-2';pcTools.style.display='flex';pcTools.style.flexDirection='column';pcTools.innerHTML='<div class="flex flex-wrap gap-2"><button type="button" id="pCopy">Сохранить копию</button><button type="button" id="pRefresh">Обновить проекты</button><button type="button" id="pBundle">Скачать файл проекта</button><button type="button" id="pSaveBundle">Сохранить файл проекта на ПК</button><button type="button" id="pImport">Импорт файла проекта</button><button type="button" id="pDelete">Удалить проект</button><button type="button" id="pClean">Очистить неиспользуемые медиа</button><input type="file" id="pImportFile" accept=".cfproj" hidden></div><label>История версий <select id="pVersions" disabled></select></label><div id="pStorage" class="text-slate-400"></div><div id="pCurrent" class="text-slate-400"></div><progress id="pProgress" max="100" hidden style="width:100%"></progress><label class="cf-ai-option"><input type="checkbox" id="cfDraftAuto"><span>Автосохранение проекта на ПК (каждые 30 сек)</span></label>';
+const pcTools=document.createElement('div');pcTools.id='pPcTools';pcTools.className='space-y-2';pcTools.style.display='flex';pcTools.style.flexDirection='column';pcTools.innerHTML='<div class="flex flex-wrap gap-2"><button type="button" id="pCopy">Сохранить копию</button><button type="button" id="pRefresh">Обновить проекты</button><button type="button" id="pBundle">Скачать файл проекта</button><button type="button" id="pSaveBundle" title="Сохранить файл проекта на ПК">Сохранить на ПК</button><button type="button" id="pImport">Импорт файла проекта</button><button type="button" id="pDelete">Удалить проект</button><button type="button" id="pClean" title="Очистить неиспользуемые медиа" aria-label="Очистить неиспользуемые медиа">Очистить медиа</button><input type="file" id="pImportFile" accept=".cfproj" hidden></div><label>История версий <select id="pVersions" disabled></select></label><div id="pStorage" class="text-slate-400"></div><div id="pCurrent" class="text-slate-400"></div><progress id="pProgress" max="100" hidden style="width:100%"></progress><label class="cf-ai-option"><input type="checkbox" id="cfDraftAuto"><span>Автосохранение проекта на ПК (каждые 30 сек)</span></label>';
 panel.children[1].after(pcTools);for(const e of pcTools.querySelectorAll('button,select'))e.className='rounded-lg border border-slate-700 bg-slate-800 px-2 py-2 text-slate-100';
 const draft=$('cfDraftAuto');draft.checked=localStorage.getItem('cf-project-auto')==='1';draft.disabled=!projectLocal;draft.onchange=()=>localStorage.setItem('cf-project-auto',draft.checked?'1':'0');
 let uploaded=new WeakMap();const bindings=new WeakMap(),blobTokens=new WeakMap(),urlBlobs=new Map();let tokenSeq=0,projectBusy=false,restoring=false,projectRows=[],listEpoch=0;window.cf71ProjectRows=()=>projectRows;window.cf71RefreshProjects=()=>list();
@@ -3230,7 +3230,7 @@ for(const id of tabs.slice(0,4))$(id).addEventListener('click',()=>window.cfShow
 const observer=new MutationObserver(()=>{if(page==='editor')return;for(const id of tabs.slice(0,4)){const b=$(id);if(b.className!==normal)b.className=normal;}});for(const id of tabs.slice(0,4))observer.observe($(id),{attributes:true,attributeFilter:['class']});
 window.cfShowPage('editor');
 const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>';
-function decorate(){for(const b of document.querySelectorAll('button:not(.cf-trash)')){const t=(window.cfOriginalText?.(b)||b.textContent).trim();if(!/^(Удалить(?: .*)?|Очистить(?: .*)?|Удалить всё|🗑️?|×|✕)$/i.test(t))continue;if(t==='×'||t==='✕'){if(!/удал|delete|remove/i.test((b.title||'')+' '+(b.getAttribute('aria-label')||'')))continue;}b.title=b.title||t;b.setAttribute('aria-label',b.title);b.classList.add('cf-trash');b.innerHTML=icon;}}
+function decorate(){for(const b of document.querySelectorAll('button:not(.cf-trash)')){if(b.id==='pDelete'||b.id==='pClean')continue;const t=(window.cfOriginalText?.(b)||b.textContent).trim();if(!/^(Удалить(?: .*)?|Очистить(?: .*)?|Удалить всё|🗑️?|×|✕)$/i.test(t))continue;if(t==='×'||t==='✕'){if(!/удал|delete|remove/i.test((b.title||'')+' '+(b.getAttribute('aria-label')||'')))continue;}b.title=b.title||t;b.setAttribute('aria-label',b.title);b.classList.add('cf-trash');b.innerHTML=icon;}}
 decorate();let decorating=false;new MutationObserver(records=>{if(decorating||!records.some(r=>Array.from(r.addedNodes).some(n=>n.nodeType===1)))return;decorating=true;requestAnimationFrame(()=>{decorating=false;decorate()});}).observe(document.body,{childList:true,subtree:true});
 })();
 </script>
@@ -3251,7 +3251,7 @@ header h1{font-size:23px!important;letter-spacing:-.045em!important;line-height:
 header nav{display:grid!important;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px!important}header nav button{justify-content:center;min-width:0;white-space:normal;text-align:center;line-height:1.3;min-height:42px;font-size:12px!important}header nav button:where(.bg-cyan-400,[aria-pressed="true"]){color:var(--premium-on)!important;box-shadow:0 2px 8px #00000018}
 #cfEditorMain{gap:20px!important;padding-top:20px!important;align-items:start}#cfEditorMain>section{min-width:0}#cfEditorMain>aside{min-width:0;align-self:stretch}#cfEditorMain>aside>.studio-card{top:calc(var(--cf-header-height) + 14px)!important;max-height:calc(100dvh - var(--cf-header-height) - var(--cf-footer-height) - 30px);overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--studio-edge) transparent}#cfEditorMain>aside>.studio-card>*{flex-shrink:0}#previewBox{max-height:min(55vh, max(150px,calc(100dvh - var(--cf-header-height) - var(--cf-footer-height) - 230px)));box-shadow:0 10px 30px #00000045;border-radius:12px}
 .studio-card{background:linear-gradient(150deg,color-mix(in srgb,var(--studio-panel) 97%,var(--studio-accent)),var(--studio-panel) 60%)!important;box-shadow:0 5px 20px #00000013!important;border-radius:16px!important}.studio-card h2{font-size:15px!important;line-height:1.4;letter-spacing:.005em!important}.studio-card label{line-height:1.5}.studio-card button,.studio-card select{min-height:34px}.studio-card button{transition:background-color .15s,box-shadow .15s,filter .15s}.studio-card button:hover:not(:disabled){box-shadow:0 2px 8px #00000016}input[type=range],input[type=checkbox]{accent-color:var(--studio-accent)!important}
-#cfProjectPanel>div:nth-child(2),#pTemplateRow{display:grid;grid-template-columns:minmax(100px,1fr) minmax(100px,1fr) minmax(100px,1.2fr);gap:8px}#pTemplateRow>label{display:grid;gap:4px;color:var(--studio-muted)}#cfProjectPanel select{width:100%;min-width:0}#cfProjectPanel>label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}#eRate{width:90px}#cfProjectPanel>div:nth-child(6){padding-top:10px;border-top:1px solid var(--studio-edge)}
+#cfProjectPanel #pProjectRow,#cfProjectPanel #pTemplateRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}#pTemplateRow>label{display:grid;gap:4px;color:var(--studio-muted)}#cfProjectPanel select{width:100%;min-width:0}#cfProjectPanel>label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}#eRate{width:90px}#cfProjectPanel>div:nth-child(6){padding-top:10px;border-top:1px solid var(--studio-edge)}
 .cf-studio-footer{padding:8px 18px!important;gap:12px!important;bottom:0!important;min-height:42px;z-index:40}.cf-studio-footer #cfUpdateToggle{margin-left:auto;white-space:normal}.cf-update-dock{position:relative;margin-left:auto;max-width:100%;min-width:0}.cf-update-dock #cfUpdateBody{position:absolute;bottom:calc(100% + 10px);right:0;width:min(340px,90vw);padding:14px;border:1px solid var(--studio-edge);border-radius:12px;background:var(--studio-panel);box-shadow:0 8px 30px #0005}.cf-update-dock #cfUpdateBody[hidden]{display:none!important}#toastBox{bottom:calc(var(--cf-footer-height) + 14px)!important;animation:cfPremiumIn .18s ease-out}#cfStandalone:not([hidden]),#cfEditorMain:not([hidden]){animation:cfPremiumIn .18s ease-out}@keyframes cfPremiumIn{from{opacity:.75;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
 @media(max-width:1023px){header nav{grid-template-columns:repeat(3,minmax(0,1fr))}#cfEditorMain>aside>.studio-card{position:relative;top:auto!important;max-height:none;overflow:visible}#previewBox{max-height:55vh}}@media(max-width:480px){header nav button{font-size:10px!important;padding:6px!important}header nav svg{display:none}#cfProjectPanel>div:nth-child(2),#pTemplateRow{grid-template-columns:1fr 1fr}#cfProjectPanel>div:nth-child(2)>select,#pTemplateRow>select{grid-column:1/-1}.cf-studio-footer{gap:6px!important;padding:6px!important}}@media(prefers-reduced-motion:reduce){#toastBox,#cfStandalone,#cfEditorMain{animation:none!important}}
 </style><script>(()=>{const footer=document.querySelector('.cf-studio-footer'),header=document.querySelector('header'),toggle=document.getElementById('cfUpdateToggle');if(footer&&toggle){const host=toggle.parentElement;host.removeAttribute('style');host.className='cf-update-dock';footer.append(host)}const measure=()=>{if(header)document.documentElement.style.setProperty('--cf-header-height',header.offsetHeight+'px');if(footer)document.documentElement.style.setProperty('--cf-footer-height',footer.offsetHeight+'px')};measure();if(window.ResizeObserver){const ro=new ResizeObserver(measure);if(header)ro.observe(header);if(footer)ro.observe(footer)}window.addEventListener('resize',measure);})();</script><style>header>div,#cfEditorMain,#cfStandalone{max-width:1900px!important;width:100%}#cfEditorMain{position:relative}.cf42-collapse{float:right;margin-left:12px;padding:0 9px;border:1px solid var(--studio-edge);border-radius:7px;min-height:24px!important;color:var(--studio-muted)}.cf42-closed>*:not(.cf42-heading){display:none!important}.cf42-closed .cf42-heading:not(h2)>*:not(h2):not(.cf42-collapse):not(:has(.cf42-collapse)){display:none!important}.cf42-closed{padding-block:12px!important}.cf42-palette{position:relative;display:inline-block}.cf42-palette>button{padding:6px 9px;border:1px solid var(--studio-edge);border-radius:8px}.cf42-swatches{position:absolute;right:0;top:calc(100% + 8px);z-index:60;width:min(330px,85vw);padding:10px;background:var(--studio-panel);border:1px solid var(--studio-edge);border-radius:12px;box-shadow:0 12px 35px #0005;display:grid;grid-template-columns:1fr 1fr;gap:6px}.cf42-swatches[hidden]{display:none}.cf42-swatches button{display:flex;align-items:center;gap:6px;text-align:left;padding:7px;border-radius:7px;background:var(--studio-track)}.cf42-swatches span{width:16px;height:16px;border-radius:50%;flex:none}.cf42-hardware{font-variant-numeric:tabular-nums;color:var(--studio-muted);white-space:normal}.cf42-thumb{width:76px;height:46px;object-fit:cover;border-radius:7px;background:var(--studio-track);flex:none}.cf42-cover{width:100%;height:190px;object-fit:contain;background:var(--studio-bg);border-radius:10px}.cf42-cover:not([src]){display:none}#nightList>p{display:flex;align-items:center;gap:10px}#nightList>p>button{margin-left:auto}#cfRecords{display:grid!important;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}#cf42Split{display:none}@media(min-width:1024px){#cfEditorMain{grid-template-columns:minmax(0,1fr) 10px minmax(0,var(--cf42-right,40%))!important;gap:10px!important}#cfEditorMain>section,#cfEditorMain>aside{grid-column:auto!important}#cf42Split{display:block;align-self:stretch;cursor:col-resize;border-radius:8px;background:linear-gradient(90deg,transparent 35%,var(--studio-edge) 35%,var(--studio-edge) 65%,transparent 65%);touch-action:none}#cf42Split:hover,#cf42Split:focus{background:var(--studio-accent)}#cfEditorMain>aside>.studio-card{overflow:visible!important;max-height:none!important;gap:8px!important}#previewBox{max-height:min(55vh,max(90px,calc(100dvh - var(--cf-header-height) - var(--cf-footer-height) - 270px)))!important}#btnExportVideo{background:var(--studio-accent)!important;color:var(--premium-on)!important}}</style><script>(()=>{const $=id=>document.getElementById(id),root=document.documentElement,main=$('cfEditorMain');const db=new Promise((ok,no)=>{const r=indexedDB.open('cf-studio-media',1);r.onupgradeneeded=()=>r.result.createObjectStore('thumbs');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});async function media(key,value){const d=await db;return new Promise((ok,no)=>{const t=d.transaction('thumbs',value?'readwrite':'readonly'),s=t.objectStore('thumbs'),r=value?s.put(value,key):s.get(key);t.oncomplete=()=>ok(r.result);t.onerror=()=>no(t.error)})}window.cfThumbSave=media;window.cfThumb=async (file,at)=>{const v=document.createElement('video'),u=URL.createObjectURL(file);try{v.muted=true;v.preload='auto';const wait=e=>new Promise((ok,no)=>{const t=setTimeout(()=>no(Error('thumbnail timeout')),8000);v.addEventListener(e,()=>{clearTimeout(t);ok()},{once:true});v.addEventListener('error',()=>{clearTimeout(t);no(Error('video'))},{once:true})});let w=wait('loadeddata');v.src=u;await w;const t=at==null?Math.min(5,v.duration/3):Math.max(0,Math.min(at,v.duration-.05));if(Number.isFinite(t)&&Math.abs(t-v.currentTime)>.01){w=wait('seeked');v.currentTime=t;await w}const c=document.createElement('canvas');c.width=240;c.height=Math.max(1,Math.round(240*v.videoHeight/v.videoWidth));c.getContext('2d').drawImage(v,0,0,c.width,c.height);return await new Promise(ok=>c.toBlob(ok,'image/jpeg',.75))}finally{v.removeAttribute('src');v.load();URL.revokeObjectURL(u)}};window.cfThumbImage=(blob,img)=>{if(!blob||!img.isConnected)return;const u=URL.createObjectURL(blob);img.onload=img.onerror=()=>URL.revokeObjectURL(u);img.src=u};let thumbChain=Promise.resolve();const thumbPending=new Map();window.cfQueueThumb=(file,row,clip)=>{if(!file)return;const img=document.createElement('img');img.className='cf42-thumb cf24-thumb';img.alt='Кадр недоступен';row.prepend(img);const part=clip?.parts?.[0]||clip;const at=part?Number(part.start)+Math.min(2,Math.max(0,(part.end-part.start)/2)):null;const key='source:'+file.name+':'+file.size+':'+file.lastModified+(at==null?'':':frame:'+at.toFixed(3));let task=thumbPending.get(key);if(!task){task=thumbChain.then(async()=>{let b;try{b=await media(key)}catch{}if(!b){b=await window.cfThumb(file,at);if(b)try{await media(key,b)}catch{}}return b});thumbPending.set(key,task);thumbChain=task.catch(()=>{});task.then(()=>thumbPending.delete(key),()=>thumbPending.delete(key))}task.then(b=>window.cfThumbImage(b,img)).catch(()=>{})};
@@ -3975,8 +3975,8 @@ const init=()=>{
  }
  const autoActions=element('div','cf2-action-row'),rebuild=action('btnRebuildClips','Пересобрать',autoActions),all=action('cfAll','Экспорт всех',autoActions);quick.append(autoActions);
  const aiAction=button('ИИ-инструменты',()=>toggleAdvanced(true));quick.append(aiAction);
- const manualAction=action($('peOpenManual')?'peOpenManual':$('tlSplit')?'tlSplit':'btnAddSplitMarker','Открыть редактор');
- const clipAction=action('peOpenClip','Редактировать выбранный клип');
+ const manualAction=action($('peOpenManual')?'peOpenManual':$('tlSplit')?'tlSplit':'btnAddSplitMarker','Открыть редактор');if(manualAction)manualAction.classList.add('cf74-editor-proxy');
+ const clipAction=action('peOpenClip','Редактировать клип');if(clipAction){clipAction.classList.add('cf74-editor-proxy');clipAction.title='Редактировать выбранный клип';}
  const advanced=button('Все настройки',()=>toggleAdvanced(),'cf2-action','settings');advanced.setAttribute('aria-expanded','false');quick.append(advanced);
  const extra=element('div','cf2-action-row');action('btnUseDemoStream','Демо-видео',extra);action('btnResetSettings','Сбросить',extra);quick.append(extra);
  const quickStatus=element('div','cf2-quick-status');quick.append(quickStatus);
@@ -4151,7 +4151,7 @@ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',
  .cf-ai-option:has(>input[type=checkbox]),#cfExportShared label.cf-ai-option:has(>input[type=checkbox]){min-height:48px;height:auto!important}
 }
 </style>
-<script src="/edition_ui.js?v=7.1.2"></script>
+<script src="/edition_ui.js?v=7.1.3"></script>
 
 <script id="cf7-cut-tools">
 
@@ -4361,7 +4361,7 @@ html[data-cf-theme="cinematic"] #cf71Hero{background-image:linear-gradient(90deg
 .cf71-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;min-width:0}
 .cf71-tool{position:relative;display:flex;flex-direction:column;text-align:left;overflow:hidden;border:1px solid var(--studio-edge);background:var(--studio-panel);border-radius:13px;color:var(--studio-ink);min-width:0;transition:box-shadow .16s ease,border-color .16s ease}
 .cf71-tool:hover,.cf71-project:hover{border-color:var(--studio-accent)!important;box-shadow:0 0 17px color-mix(in srgb,var(--studio-accent) 17%,transparent)!important}
-.cf71-tool-art{width:100%;height:clamp(90px,11vw,160px);background-image:var(--cf71-card-art);background-size:200% 200%;background-repeat:no-repeat;position:relative}
+.cf71-tool-art{width:100%;height:clamp(90px,11vw,160px);position:relative}
 .cf71-art-0{background-position:0 0}.cf71-art-1{background-position:100% 0}.cf71-art-2{background-position:0 100%}.cf71-art-3{background-position:100% 100%}
 .cf71-tool-art:after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#0b1218aa,transparent 65%);pointer-events:none}
 .cf71-art-mark{position:absolute;top:10px;left:10px;display:grid;place-items:center;width:34px;height:34px;background:#071411d9;color:#a5f2cc;border:1px solid #b5f9de55;border-radius:8px;z-index:1}
@@ -4437,7 +4437,7 @@ html.cf-android-main #cf71Fold,html.cf-android-main .cf71-nav-group,html.cf468-r
  for(const [key,uri] of Object.entries(artSet))root.style.setProperty('--cf72-'+key,'url("'+uri+'")');
  root.style.setProperty('--cf72-cinematic-wall','linear-gradient(108deg,#020a0b94,#031011a8),var(--cf72-cinematic)');
  root.style.setProperty('--cf72-forge-hero','var(--cf72-forge)');
- const brand=$('cfBrandMark');if(brand){brand.replaceChildren();const img=new Image();img.src=logo;img.alt='ClipForge AI Studio';brand.append(img);brand.classList.add('cf71-brand');brand.parentElement.classList.add('cf72-header-brand');}
+ const brand=$('cfBrandMark');if(brand){brand.replaceChildren();const img=new Image();img.className='cf74-brand-art';img.src=logo;img.alt='ClipForge AI Studio';brand.append(img);brand.classList.add('cf71-brand');brand.parentElement.classList.add('cf72-header-brand');}
  const paths={home:'M3 10l9-7 9 7v11h-6v-7h-6v7H3z',cut:'M4 4l16 16M4 20L20 4M4 4a2 2 0 1 0 .1 0M4 20a2 2 0 1 0 .1 0',film:'M3 5h18v14H3zM7 5v14M17 5v14',layers:'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',spark:'M12 3l2 6 6 3-6 2-2 7-2-7-6-2 6-3z',folder:'M3 6h7l2 2h9v11H3z',upload:'M12 16V4M7 9l5-5 5 5M4 16v4h16v-4',collapse:'M4 5h16v14H4zM9 5v14M15 9l-3 3 3 3',link:'M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2M14 11a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2',chevron:'M9 5l7 7-7 7',clock:'M12 6v6l4 2M10 2h4M12 4a9 9 0 1 1-.01 18 9 9 0 0 1 .01-18',range:'M7 6H4v12h3M17 6h3v12h-3M8 12h8'};
  const svg=name=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+paths[name]+'"/></svg>';
  const button=(id,label,icon)=>{const b=document.createElement('button');b.type='button';b.id=id;b.innerHTML=svg(icon)+'<span class="cf71-nav-caption">'+label+'</span>';b.title=label;b.setAttribute('aria-label',label);return b;};
@@ -4714,5 +4714,115 @@ html[data-cf-theme="forge"] #cf71Hero{position:relative;isolation:isolate;overfl
 html[data-cf-theme="forge"] #cf71Hero:before{content:"";position:absolute;inset:0;pointer-events:none;z-index:0;background:var(--cf72-cinematic) center/cover no-repeat;opacity:.32;mask-image:linear-gradient(90deg,transparent 40%,black 100%)}
 html.cf72-desktop.cf2-workspace .cf72-accordion>svg:not(.cf72-chevron){width:17px;height:17px;flex:0 0 17px;color:var(--studio-accent)}
 html.cf72-desktop.cf2-workspace #previewBox>.cf72-ratio[hidden]{display:none!important}
+</style>
+<style id="cf713-polish">
+/* 7.1.3: keep the original brand and artwork; constrain UI to the actual panel width. */
+/* The square source contains a mark above a separate wordmark: show only the mark
+   here, never the bottom of the lettering. The separate rail text is the wordmark. */
+html.cf2-workspace #cf72Sidebar .cf72-rail-logo{
+ background-size:auto 145.5%!important;background-position:center top!important;background-repeat:no-repeat!important;
+ flex-shrink:0!important;overflow:hidden!important;
+}
+#cfBrandMark.cf71-brand .cf74-brand-art{
+ display:block;position:absolute;top:0;left:50%;width:auto!important;height:145.5%!important;max-width:none!important;
+ transform:translateX(-50%);object-fit:contain!important;pointer-events:none;
+}
+html.cf72-desktop.cf2-workspace #cf72Sidebar>.cf72-rail-brand{align-items:center!important;gap:8px!important}
+html.cf72-desktop.cf2-workspace #cf72Sidebar .cf72-rail-name{min-width:0!important;max-width:100%!important}
+html.cf72-desktop.cf2-workspace #cf72Sidebar .cf72-rail-name strong{overflow:visible;white-space:nowrap;font-size:clamp(17px,1.2vw,21px)}
+html.cf72-desktop.cf2-workspace.cf71-compact #cf72Sidebar>.cf72-rail-brand{gap:0!important}
+#cf71Hero .cf71-hero-logo{aspect-ratio:1/1;object-fit:contain!important;max-width:100%;flex:none}
+#cf71Hero{background-size:cover!important;background-repeat:no-repeat!important}
+/* Crop the 850 x 838 photo atlas to the center of the correct quadrant.
+   The internal layer always has the source aspect ratio; no independent X/Y scaling. */
+.cf71-tool-art{
+ position:relative!important;overflow:hidden!important;background-image:none!important;background-color:#081113;isolation:isolate;
+ --cf74-art-x:-25%;--cf74-art-y:-25%;flex-shrink:0;
+}
+.cf71-tool-art.cf71-art-1,.cf71-tool-art.cf71-art-3{--cf74-art-x:-75%}
+.cf71-tool-art.cf71-art-2,.cf71-tool-art.cf71-art-3{--cf74-art-y:-75%}
+.cf71-tool-art::before{
+ content:"";position:absolute;left:50%;top:50%;width:200%;height:auto;aspect-ratio:850/838;
+ background:var(--cf71-card-art) center/contain no-repeat;
+ transform:translate(var(--cf74-art-x),var(--cf74-art-y));pointer-events:none;z-index:0;
+}
+@supports (width:1cqh){
+ .cf71-tool-art{container-type:size}
+ .cf71-tool-art::before{width:max(200cqw,calc(200cqh * 850 / 838))}
+}
+.cf71-tool-art::after{z-index:1}
+.cf71-tool-art .cf71-art-mark{z-index:2}
+.cf71-tool-copy{min-width:0;max-width:100%;overflow-wrap:break-word}
+.cf71-project-grid,.cf71-project,.cf71-project-copy,.cf71-project-copy>*{min-width:0;max-width:100%;box-sizing:border-box}
+.cf71-project-thumb img{display:block;object-fit:cover!important;aspect-ratio:auto;max-width:100%}
+.cf71-project-copy small{white-space:normal;overflow-wrap:anywhere}
+.cf71-project-head{min-width:0;flex-wrap:wrap}
+.cf71-project-head h2{min-width:0}
+/* Use real named rows instead of the old viewport-width-dependent nth-child rule.
+   The width is the actual inspector width (e.g. 240px), not the monitor width. */
+#cfProjectPanel{
+ box-sizing:border-box!important;min-width:0!important;max-width:100%!important;width:100%!important;
+ overflow-wrap:anywhere;
+}
+#cfProjectPanel>:not(.cf42-heading){box-sizing:border-box;min-width:0!important;max-width:100%!important}
+#cfProjectPanel #pProjectRow,#cfProjectPanel #pTemplateRow{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr))!important;
+ grid-auto-rows:auto;gap:6px!important;align-items:stretch;width:100%!important;min-width:0!important;max-width:100%!important;
+}
+#cfProjectPanel #pProjectRow>select,#cfProjectPanel #pTemplateRow>select{grid-column:1/-1;grid-row:1;display:block;width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box;text-overflow:ellipsis}
+#cfProjectPanel #pProjectRow>button,#cfProjectPanel #pTemplateRow>button{
+ grid-row:2;width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box;
+}
+#cfProjectPanel #pPcTools{width:100%!important;min-width:0!important;max-width:100%!important;align-items:stretch!important;gap:5px!important}
+#cfProjectPanel #pPcTools>div:first-child{
+ display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important;
+ min-width:0!important;max-width:100%!important;width:100%!important;align-items:stretch;
+}
+#cfProjectPanel #pPcTools>div:first-child>button{width:100%!important;min-width:0!important;max-width:100%!important;box-sizing:border-box}
+#cfProjectPanel #pPcTools #pImport{grid-column:1/-1}
+#cfProjectPanel #pPcTools label:not(.cf-ai-option){display:grid;gap:4px;width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+#cfProjectPanel #pPcTools :is(#pStorage,#pCurrent,#pProgress,#pVersions){min-width:0!important;max-width:100%!important;overflow-wrap:anywhere}
+#cfProjectPanel :is(#pProjectRow,#pTemplateRow,#pPcTools) :is(button,select){
+ min-height:32px!important;height:auto!important;max-width:100%!important;min-width:0!important;
+ font-size:12px!important;line-height:1.25!important;padding:6px 7px!important;box-sizing:border-box!important;
+}
+#cfProjectPanel :is(#pProjectRow,#pTemplateRow,#pPcTools) button{
+ white-space:normal!important;overflow-wrap:break-word!important;word-break:normal!important;text-align:center;font-weight:600;
+}
+#cfProjectPanel :is(#pDelete,#pClean){color:#f2a2a2!important;border-color:color-mix(in srgb,#e47272 40%,var(--studio-edge))!important}
+#cfProjectPanel #pVersions{width:100%!important}
+#cfProjectPanel #coverPreview img,#cfProjectPanel #coverPreview canvas{max-width:100%!important;height:auto!important;object-fit:contain}
+#cfProjectPanel h2.cf42-heading{display:flex!important;flex-direction:row!important;align-items:center!important;flex-wrap:nowrap!important;gap:6px!important;min-width:0;line-height:1.2!important;font-size:13px!important}
+#cfProjectPanel h2.cf42-heading>.cf42-collapse{display:grid!important;place-items:center;flex:0 0 28px!important;margin:0 0 0 auto!important;width:28px!important;height:28px!important;min-width:28px!important;min-height:28px!important;padding:0!important}
+#cfProjectPanel h2.cf42-heading>.cf43-heading-icon{width:15px;height:15px;flex:0 0 15px}
+/* A previously collapsed project card must stay collapsed in classic view. */
+#cfProjectPanel.cf42-closed>:not(.cf42-heading){display:none!important}
+#cfProjectPanel [hidden]{display:none!important}
+html.cf-android-main #cfProjectPanel :is(#pProjectRow,#pTemplateRow,#pPcTools) :is(button,select){min-height:42px!important}
+/* Local timeline buttons, not the primary export action. */
+#manualModePanel{min-width:0!important;max-width:100%!important;box-sizing:border-box!important;padding:9px!important}
+#manualModePanel #peOpenManual,#peOpenClip{
+ min-width:0!important;max-width:100%!important;width:100%!important;min-height:34px!important;height:auto!important;
+ padding:6px 9px!important;box-sizing:border-box!important;line-height:1.2!important;white-space:normal!important;text-align:center;
+ font-size:12px!important;font-weight:650!important;border-radius:7px!important;color:var(--studio-ink)!important;
+ background:var(--studio-track)!important;border:1px solid var(--studio-edge)!important;
+}
+#manualModePanel #peOpenManual:hover:not(:disabled),#peOpenClip:hover:not(:disabled){border-color:var(--studio-accent)!important;color:var(--studio-accent)!important}
+#manualModePanel #peOpenManual[hidden],#peOpenClip[hidden]{display:none!important}
+#manualModePanel .cf74-manual-tools{display:flex!important;flex-wrap:wrap!important;align-items:center;gap:4px!important;min-width:0!important;max-width:100%!important}
+#manualModePanel .cf74-manual-tools>button{
+ width:auto!important;max-width:100%!important;min-width:0!important;min-height:29px!important;height:auto!important;font-size:11px!important;line-height:1.2!important;padding:5px 7px!important;
+}
+#manualModePanel .cf74-manual-tools>#tlDelete.cf-trash{min-width:29px!important;width:29px!important;height:29px!important;min-height:29px!important;padding:4px!important}
+#manualModePanel .cf74-manual-tools>label{
+ display:grid!important;grid-template-columns:auto minmax(0,1fr)!important;align-items:center;gap:6px;flex:1 1 100%!important;
+ max-width:100%!important;min-width:0!important;font-size:11px!important;margin-top:3px;
+}
+#manualModePanel .cf74-manual-tools #tlZoom{width:100%!important;min-width:0!important;max-width:100%!important;margin:0!important}
+html.cf72-desktop.cf2-workspace #cfEditorMain>.cf2-quick>.cf74-editor-proxy{min-height:32px!important;height:auto!important;padding:6px 8px!important;font-size:12px!important;line-height:1.2!important;white-space:normal!important}
+html.cf-android-main #manualModePanel #peOpenManual,html.cf-android-main #peOpenClip{min-height:42px!important}
+html.cf-android-main #manualModePanel .cf74-manual-tools>button{min-height:40px!important}
+html.cf-android-main #manualModePanel .cf74-manual-tools>#tlDelete.cf-trash{min-width:40px!important;min-height:40px!important;width:40px!important;height:40px!important}
+
 </style>
 </body>
