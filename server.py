@@ -2844,7 +2844,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers();self.wfile.write(b)
     def waveform(self):
         try:
-            import subprocess, numpy as np, imageio_ffmpeg
+            import subprocess, numpy as np
+            from upgrade import ffmpeg_path
             size=int(self.headers['Content-Length'])
             if not 0<size<=20*1024**3: raise ValueError('Invalid size')
             with tempfile.TemporaryDirectory(dir=tmp_root) as d:
@@ -2854,7 +2855,8 @@ class Handler(SimpleHTTPRequestHandler):
                         b=self.rfile.read(min(size,1024*1024))
                         if not b: raise ValueError('Incomplete upload')
                         f.write(b);size-=len(b)
-                r=subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-i',str(p),'-vn','-ac','1','-ar','2000','-f','s16le','pipe:1'],capture_output=True)
+                r=subprocess.run([ffmpeg_path(),'-v','error','-nostdin','-i',str(p),'-vn','-ac','1','-ar','2000','-f','s16le','pipe:1'],capture_output=True,timeout=90,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                if r.returncode and b'does not contain any stream' not in r.stderr.lower(): raise RuntimeError('Не удалось прочитать звуковую дорожку')
                 a=np.frombuffer(r.stdout,dtype=np.int16).astype(np.float32)
                 peaks=[round(float(np.max(np.abs(x)))/32768,4) for x in np.array_split(a,min(4000,len(a)))] if len(a) else []
             self.reply(200,{'peaks':peaks})
