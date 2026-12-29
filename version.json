@@ -1,5 +1,5 @@
 {
-  "version": "7.1.1",
+  "version": "7.1.2",
   "edition": "CLIENT",
   "engine": "4.9.4",
   "channel": "source",
@@ -12,7 +12,7 @@
     "edition_ui.js": "40015c526fe8362ba7fd24d5a7b134f589ccaeb791db41956c7b9ac9b8558c57",
     "editor.js": "a999011d1d240824e1ffaf5eb9acd9a72f06ecc8224628de5e636738c0fbeb69",
     "export_engine.py": "936f88601b838c7c34960546ab6664439c62bfa853140b4009fe08c7086b4230",
-    "index.html": "15a2fea57dcab97895a2b96c506ce8b75aba07b1a96b4007615d95f1d1add77e",
+    "index.html": "437d03c7cafc6ae21342ddf8284c0c523c55da5dd8bd4a904b1ea7d4ef4fecce",
     "pro.js": "8d9907b80f3c754d7c3c3cdce8e17a0fb364cdefe8504e40855fae879c164e1f",
     "release_security.py": "0c0e12a617840a3195bb64dbeaf1f837819a1c52e35c2da94935370446752351",
     "server.py": "fd86253abf26f744a20d0e976dd1894ee732da6b032e90fd683c5c952c5157d4",
