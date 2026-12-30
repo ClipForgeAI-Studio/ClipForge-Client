@@ -1628,10 +1628,10 @@ def cf_analysis_child(directory):
             result={'matches':scan(p,cfg['config'],report)}
         elif cfg['kind']=='scene':
             from upgrade import scene_boundaries
-            result={'scenes':scene_boundaries(p,ai_duration(p),cfg['sensitivity'],report,thread_budget(performance_mode)[0])}
+            result={'scenes':scene_boundaries(p,cfg['duration'] if 'duration' in cfg else ai_duration(p),cfg['sensitivity'],report,thread_budget(performance_mode)[0])}
         else:raise ValueError('Unknown analysis')
         cf_atomic_json(d/'result.json',{'result':result})
-    except Exception as e:cf_atomic_json(d/'result.json',{'error':str(e)[:500]})
+    except Exception as e:cf_atomic_json(d/'result.json',{'error':(str(e).strip() or type(e).__name__)[:1400]})
 def cf_kill_analysis(p):
     if p.poll() is not None:return
     try:
@@ -1644,24 +1644,43 @@ def cf_kill_analysis(p):
     if p.poll() is None:p.kill()
     p.wait(timeout=10)
 def cf_run_analysis(d,cfg,j,key,timeout):
-    d=Path(d);cfg['performance']=performance_mode;cf_atomic_json(d/'request.json',cfg)
+    d=Path(d);cfg['performance']=performance_mode
     if j['cancel']:raise RuntimeError('Анализ отменён')
+    if cfg['kind'] in ('scene','bumper'):
+        # Use the server-probed duration, never a client-supplied timeout hint.
+        from upgrade import scene_analysis_budget
+        j['message']='Определение длительности видео…'
+        cfg['duration']=ai_duration(d/'video')
+        timeout=max(timeout,scene_analysis_budget(cfg['duration'])+30)
+    if j['cancel']:raise RuntimeError('Анализ отменён')
+    cf_atomic_json(d/'request.json',cfg)
     opts={'creationflags':getattr(subprocess,'CREATE_NO_WINDOW',0)|getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0)} if os.name=='nt' else {'start_new_session':True}
     j['message']='Запуск анализа…'
     with (d/'worker.log').open('wb') as log:
         p=subprocess.Popen([sys.executable,'-u','-c','import sys,server; server.cf_analysis_child(sys.argv[1])',str(d)],cwd=str(Path(__file__).resolve().parent),stdout=log,stderr=log,**opts)
         deadline=time.monotonic()+timeout
+        last_progress=time.monotonic();progress_stamp=None
         try:
             while p.poll() is None:
                 if j['cancel']:raise RuntimeError('Анализ отменён')
                 if time.monotonic()>deadline:raise RuntimeError('Превышено время анализа. Попробуйте короткий фрагмент или быстрый режим.')
-                try:j['message']=json.loads((d/'progress.json').read_text(encoding='utf8'))['message']
+                try:
+                    phase=d/'progress.json';stamp=phase.stat().st_mtime_ns
+                    if stamp!=progress_stamp:
+                        j['message']=json.loads(phase.read_text(encoding='utf8'))['message']
+                        progress_stamp=stamp;last_progress=time.monotonic()
                 except (OSError,ValueError,KeyError):pass
+                if cfg['kind'] in ('scene','bumper') and time.monotonic()-last_progress>150:
+                    raise RuntimeError('Анализ не передаёт прогресс более 150 с. Последний этап: '+j['message'])
                 if cfg['kind']=='ai':jobs['analysis']=j['message']
                 if cfg['kind']=='bumper':auto_progress[key]=j['message']
                 time.sleep(.25)
             if j['cancel']:raise RuntimeError('Анализ отменён')
-            if not (d/'result.json').is_file():raise RuntimeError('Процесс анализа завершился без результата. Проверьте FFmpeg и свободную RAM.')
+            if not (d/'result.json').is_file():
+                with (d/'worker.log').open('rb') as details:
+                    details.seek(0,os.SEEK_END);details.seek(max(0,details.tell()-1500))
+                    diagnostic=' '.join(details.read().decode('utf-8',errors='replace').split())
+                raise RuntimeError(f'Процесс анализа завершился без результата (код {p.returncode}). '+(diagnostic[-900:] or 'Проверьте FFmpeg и свободную RAM.'))
             result=json.loads((d/'result.json').read_text(encoding='utf8'))
             if 'error' in result:raise RuntimeError(result['error'])
             out=result['result']
@@ -3748,7 +3767,10 @@ class Handler(SimpleHTTPRequestHandler):
             if not self.origin_ok(True):return self.reply(403,{'error':'Denied'})
             key=parse_qs(urlparse(self.path).query).get('id',[''])[0];j=cf_analysis_jobs.get(key)
             return self.reply(200,{'message':j['message'],'state':j['state']} if j and j['owner']==self.client_address[0] else {'message':'Передача видео…','state':'waiting'})
-        if path.startswith('/api/auto-progress/'): return self.reply(200,{'message':auto_progress.get(path.split('/')[-1],'Загрузка видео…')})
+        if path.startswith('/api/auto-progress/'):
+            if not self.origin_ok(True):return self.reply(403,{'error':'Denied'})
+            key=path.split('/')[-1];j=cf_analysis_jobs.get(key)
+            return self.reply(200,{'message':j['message'],'state':j['state']} if j and j['owner']==self.client_address[0] else {'message':'Передача видео…','state':'waiting'})
         if path=='/api/ollama-status': return self.reply(200,ollama_status())
         if path=='/api/progress': return self.reply(200,{'message':jobs.get('analysis','Подготовка…')})
         if path.startswith('/api/job/'):

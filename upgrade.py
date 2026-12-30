@@ -21,11 +21,12 @@ OLLAMA_URL='http://127.0.0.1:11434'
 def ffmpeg_path():
     try:
         import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except ImportError:
-        ff=shutil.which('ffmpeg')
-        if not ff:raise RuntimeError('FFmpeg не найден')
-        return ff
+        ff=imageio_ffmpeg.get_ffmpeg_exe()
+        if shutil.which(ff):return ff
+    except (ImportError,RuntimeError,OSError):pass
+    ff=shutil.which('ffmpeg')
+    if not ff:raise RuntimeError('FFmpeg не найден. Проверьте установку компонентов ClipForge.')
+    return ff
 
 def whisper_path(variant,download=False):
     if variant not in WHISPER_REPOS:raise ValueError('Неизвестная модель Whisper')
@@ -279,33 +280,106 @@ def srt(rows):
     return '\n\n'.join(f"{i}\n{stamp(r['start'])} --> {stamp(r['end'])}\n{r['text']}" for i,r in enumerate(rows,1))+'\n'
 
 
-def scene_boundaries(path,duration,sensitivity,progress=lambda x:None,threads=2):
-    """FFmpeg scene scores on consecutive downscaled frames, original timestamps."""
+def scene_analysis_budget(duration):
+    """A long source gets proportionally more time; lack of progress is handled separately."""
+    duration=float(duration)
+    if not math.isfinite(duration) or duration<=0:raise ValueError('Некорректная длительность видео')
+    return min(14400,max(420,math.ceil(180+2*duration)))
+
+
+class SceneDecodeError(RuntimeError):
+    def __init__(self,message,deadline=False):
+        super().__init__(message)
+        self.deadline=deadline
+
+
+def _scene_decode(path,duration,threshold,progress,threads,gpu,deadline,stall_timeout):
+    """Sequential full-frame analysis; consume metadata as it is decoded, with bounded memory."""
     import re
-    sensitivity=float(sensitivity)
-    if not math.isfinite(sensitivity) or not 1<=sensitivity<=100:raise ValueError('Чувствительность 1–100')
-    threshold=.60-.0045*sensitivity
-    cuts=[];timestamp=None;last=-1.
-    # Keep every decoded frame for continuous progress; only retain scene candidates.
-    vf="scale=160:-2:flags=fast_bilinear,select=gte(scene\\,0),metadata=print:key=lavfi.scene_score:file=-"
+    backend='GPU' if gpu else 'CPU'
+    # A single stream avoids buffering frames in a split graph while waiting for rare cuts.
+    graph="scale=160:-2:flags=fast_bilinear,select=gte(scene\\,0),metadata=print:key=lavfi.scene_score:file=-:direct=1"
+    args=[ffmpeg_path(),'-hide_banner','-loglevel','error','-nostdin','-nostats',
+          '-progress','pipe:1','-threads',str(threads),'-filter_threads',str(threads)]
+    if gpu:args+=['-hwaccel','cuda']
+    args+=['-i',str(path),'-map','0:V:0','-an','-sn','-vf',graph,'-f','null','-']
+    progress(f'Поиск смены сцен ({backend}): запуск FFmpeg…')
+    start=time.monotonic()
     with tempfile.TemporaryFile() as err:
-        p=subprocess.Popen([ffmpeg_path(),'-v','error','-nostdin','-threads',str(threads),'-filter_threads',str(threads),'-i',str(path),'-map','0:v:0','-an','-sn','-vf',vf,'-f','null','-'],stdout=subprocess.PIPE,stderr=err,text=True,bufsize=1)
-        timer=threading.Timer(360,lambda:p.kill() if p.poll() is None else None);timer.daemon=True;timer.start()
+        try:p=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=err,text=True,encoding='utf-8',errors='replace',bufsize=1,
+                               creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        except OSError as exc:raise SceneDecodeError(f'Не удалось запустить FFmpeg ({backend}): {exc}') from exc
+        stop=threading.Event()
+        tracking={'heartbeat':start,'reason':None}
+        def watchdog():
+            while not stop.wait(.25):
+                if p.poll() is not None:return
+                now=time.monotonic()
+                if now>=deadline:tracking['reason']='deadline'
+                elif now-tracking['heartbeat']>=stall_timeout:tracking['reason']='stall'
+                else:continue
+                try:p.kill()
+                except OSError:pass
+                return
+        watch=threading.Thread(target=watchdog,daemon=True);watch.start()
+        cuts=[];timestamp=None;frames=0;processed=0.;last_report=0.
         try:
-            for line in p.stdout:
+            for raw in p.stdout:
+                line=raw.strip()
                 m=re.search(r'pts_time:([\d.eE+-]+)',line)
                 if m:
                     timestamp=float(m.group(1))
-                    if timestamp-last>=1:
-                        progress(f'Поиск смены сцен: {min(99,max(0,int(timestamp/max(.01,duration)*100)))}%');last=timestamp
+                    tracking['heartbeat']=time.monotonic()
                 elif line.startswith('lavfi.scene_score=') and timestamp is not None:
-                    if float(line.split('=',1)[1])>=threshold and .01<timestamp<duration-.01:
+                    if float(line.split('=',1)[1])>=threshold-1e-6 and .01<timestamp<duration-.01:
                         if not cuts or timestamp-cuts[-1]>=.08:cuts.append(timestamp)
                         if len(cuts)>5000:raise ValueError('Слишком много смен сцен. Уменьшите чувствительность.')
-            if p.wait()!=0:
-                err.seek(0);raise RuntimeError('FFmpeg: '+err.read(600).decode(errors='replace'))
+                    timestamp=None
+                elif line.startswith('frame='):
+                    try:n=int(line.split('=',1)[1].strip())
+                    except ValueError:continue
+                    if n>frames:frames=n;tracking['heartbeat']=time.monotonic()
+                elif line.startswith('out_time_us='):
+                    try:t=max(0.,int(line.split('=',1)[1])/1e6)
+                    except ValueError:continue
+                    if t>processed:processed=t;tracking['heartbeat']=time.monotonic()
+                elif line.startswith('progress=') and frames:
+                    now=time.monotonic()
+                    if now-last_report>=.35 or line=='progress=end':
+                        speed=processed/max(.01,now-start)
+                        eta=int(max(0,duration-processed)/max(.01,speed))
+                        pct=min(99,int(processed/duration*100))
+                        progress(f'Поиск смены сцен ({backend}): {pct}% · {speed:.1f}x · осталось {eta//60}:{eta%60:02d} · найдено {len(cuts)}')
+                        last_report=now
+            rc=p.wait()
+            state=tracking['reason'];pct=min(99,int(processed/duration*100))
+            if state=='deadline':raise SceneDecodeError(f'FFmpeg ({backend}): исчерпан лимит анализа, обработано {pct}%. Выберите более короткий исходник.',deadline=True)
+            if state=='stall':raise SceneDecodeError(f'FFmpeg ({backend}): нет новых кадров {stall_timeout:g} с, обработано {pct}%. Проверьте исходник и декодер.')
+            if rc!=0 or not frames:
+                err.seek(0,os.SEEK_END);size=err.tell();err.seek(max(0,size-1800))
+                detail=' '.join(err.read().decode('utf-8',errors='replace').split())
+                if not detail:detail='FFmpeg завершился без диагностического вывода' if rc else 'видеокадры не получены'
+                raise SceneDecodeError(f'FFmpeg ({backend}, код {rc}): {detail[:900]}')
+            progress(f'Смен сцен найдено: {len(cuts)}')
             return cuts
         finally:
-            timer.cancel()
+            stop.set()
             if p.poll() is None:p.kill();p.wait()
+            watch.join(timeout=1)
             p.stdout.close()
+
+
+def scene_boundaries(path,duration,sensitivity,progress=lambda x:None,threads=2,*,prefer_gpu=None,stall_timeout=90,time_limit=None):
+    """Full-frame scene scores, adaptive deadline, CPU fallback and real decode heartbeat."""
+    sensitivity=float(sensitivity);duration=float(duration)
+    if not math.isfinite(sensitivity) or not 1<=sensitivity<=100:raise ValueError('Чувствительность 1–100')
+    budget=scene_analysis_budget(duration)
+    deadline=time.monotonic()+(budget if time_limit is None else float(time_limit))
+    threshold=.60-.0045*sensitivity
+    prefer_gpu=os.name=='nt' if prefer_gpu is None else bool(prefer_gpu)
+    if prefer_gpu:
+        try:return _scene_decode(path,duration,threshold,progress,threads,True,deadline,stall_timeout)
+        except SceneDecodeError as exc:
+            if exc.deadline:raise
+            progress('FFmpeg GPU недоступен: переход на CPU…')
+    return _scene_decode(path,duration,threshold,progress,threads,False,deadline,stall_timeout)

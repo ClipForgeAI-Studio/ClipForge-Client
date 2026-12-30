@@ -1,24 +1,24 @@
 {
-  "version": "7.1.5",
+  "version": "7.1.6",
   "edition": "CLIENT",
   "engine": "4.9.4",
   "channel": "source",
   "update_schema": 1,
   "files": {
-    "auto_scan.py": "0dcc068738b31d5d38aee86c73eb3b7b5c239be4caae5cdf2cb917c018b7fae2",
+    "auto_scan.py": "efeff026c9377ae741df309cb0a2c883dbb5c76e68acae7689488a39a5f78db9",
     "batch.js": "901e260398ba718255ce65c8775e4874e75a0783f1d3706c71da216559b9ce6f",
     "codec_policy.py": "fac437daaa9132eba5cd638496a66f9bfccb0b8e6426db3d046ee4127893bcdd",
     "edition_config.py": "664e3469f74e7994c954ef3f04f141db05245deb99f662aba14b174f21e4bdf2",
     "edition_ui.js": "40015c526fe8362ba7fd24d5a7b134f589ccaeb791db41956c7b9ac9b8558c57",
     "editor.js": "20298e9b34f27f40425bba10fdde595c9811677543074ebde70cb3d235e98c4a",
     "export_engine.py": "936f88601b838c7c34960546ab6664439c62bfa853140b4009fe08c7086b4230",
-    "index.html": "94dc26d62ae3d540c631b0243d9df1eb6a3d5b8b2204f15b66e19570fa3db9c5",
+    "index.html": "f8cdd7ea30805b95002a58f991f4f96a9a51085191334d0498443044aef403fa",
     "pro.js": "53d25d97a463d8c1120a5363148419fe11a97ab688f5120edfe77dbc73336ac2",
     "release_security.py": "0c0e12a617840a3195bb64dbeaf1f837819a1c52e35c2da94935370446752351",
-    "server.py": "fd86253abf26f744a20d0e976dd1894ee732da6b032e90fd683c5c952c5157d4",
+    "server.py": "87021039bc76f6275e5febddd853676d914191f7da495ed9a69034d24bb55f91",
     "source_pool.py": "896480656197645313303f2a526381f9dd5d3da0b4dc2057b95a9da6f353f083",
-    "themes.js": "8739478e777bb52f883158cdd441ef2a01adb288b107b01eb5c9c6dc5523ed41",
-    "upgrade.py": "24cba474731ce881f993db4edac012ee23892b789462c788253b09ff6ae5921c",
+    "themes.js": "71ac6778d43d96479e9b63748354919ebe97a567f699ee41ea34c334b9f2d0d1",
+    "upgrade.py": "d911e1200f3437382389cacc3797ed332ffe7552b4d54ce9ce6728212379c1f8",
     "updater.py": "a04af9c50edc82c040609eca4f27e7f596a610486cdc4243bb4b2cf48cb927e3"
   }
 }

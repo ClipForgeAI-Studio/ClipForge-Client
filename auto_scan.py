@@ -1,7 +1,7 @@
 import subprocess, math, tempfile, time, hashlib, json, copy, threading
 from collections import OrderedDict
 import numpy as np
-import imageio_ffmpeg
+from upgrade import ffmpeg_path
 from pathlib import Path
 
 def yellow(rgb):
@@ -27,8 +27,12 @@ _cache_lock=threading.Lock()
 def scan(path,cfg,progress):
     progress('Проверка кеша анализа…')
     h=hashlib.sha256(json.dumps(cfg,sort_keys=True).encode())
+    size=Path(path).stat().st_size;read=0;last=time.monotonic()
     with open(path,'rb') as f:
-        for chunk in iter(lambda:f.read(4*1024*1024),b''): h.update(chunk)
+        for chunk in iter(lambda:f.read(4*1024*1024),b''):
+            h.update(chunk);read+=len(chunk)
+            if time.monotonic()-last>=1:
+                progress(f'Проверка кеша анализа: {int(read/max(1,size)*100)}%');last=time.monotonic()
     key=h.hexdigest()
     with _cache_lock:
         if key in _cache:
@@ -63,7 +67,8 @@ def _scan(path,cfg,progress):
         for rows in results.values(): rows.clear()
         started=time.monotonic()
         with tempfile.TemporaryFile() as err:
-            p=subprocess.Popen([imageio_ffmpeg.get_ffmpeg_exe(),'-hide_banner','-loglevel','error']+(['-hwaccel','cuda'] if gpu else [])+['-i',str(path),'-filter_complex_threads','2','-filter_complex',vf,'-an','-sn','-pix_fmt','rgb24','-f','rawvideo','pipe:1'],stdout=subprocess.PIPE,stderr=err)
+            progress(f'Поиск заставок ({"GPU" if gpu else "CPU"}): запуск FFmpeg…')
+            p=subprocess.Popen([ffmpeg_path(),'-hide_banner','-loglevel','error','-nostdin']+(['-hwaccel','cuda'] if gpu else [])+['-i',str(path),'-filter_complex_threads','2','-filter_complex',vf,'-an','-sn','-pix_fmt','rgb24','-f','rawvideo','pipe:1'],stdout=subprocess.PIPE,stderr=err)
             i=0
             try:
                 while True:
@@ -82,8 +87,11 @@ def _scan(path,cfg,progress):
                         speed=t/max(time.monotonic()-started,.001)
                         eta=max(0,int((duration-t)/max(speed,.001)))
                         progress(f'Авто-анализ FFmpeg ({"GPU" if gpu else "CPU"}): {min(99,int(t/duration*100))}% · {speed:.1f}x · осталось {eta//60}:{eta%60:02d}')
-                if p.wait()!=0 or not i:
-                    err.seek(0);raise RuntimeError(err.read().decode(errors='replace')[-2000:] or 'No frames')
+                rc=p.wait()
+                if rc!=0 or not i:
+                    err.seek(0,2);err.seek(max(0,err.tell()-1800))
+                    detail=' '.join(err.read().decode(errors='replace').split())
+                    raise RuntimeError(f'FFmpeg ({"GPU" if gpu else "CPU"}, код {rc}): '+(detail[:900] or ('FFmpeg завершился без диагностического вывода' if rc else 'видеокадры не получены')))
             finally:
                 if p.poll() is None: p.kill();p.wait()
                 p.stdout.close()
