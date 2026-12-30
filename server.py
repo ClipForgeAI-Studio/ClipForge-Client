@@ -1608,18 +1608,69 @@ def cf_analysis_stop(key,owner):
         j=cf_analysis_jobs.get(key)
         if j and j['owner']==owner:j['cancel']=True
         elif not j and len(cf_analysis_jobs)<128:cf_analysis_jobs[key]=dict(state='cancelled',message='Отменено',time=time.monotonic(),owner=owner,cancel=True)
+def cf_file_busy(error):
+    # Windows can report sharing violations as Access Denied during a rename.
+    return isinstance(error,PermissionError) or getattr(error,'winerror',None) in (5,32,33)
+
 def cf_atomic_json(path,data):
-    tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(data,ensure_ascii=False),encoding='utf8');os.replace(tmp,path)
+    # Request/result publication must remain atomic even when a scanner briefly
+    # holds a file open. Each writer owns its temporary file.
+    tmp=path.with_name('.'+path.name+'.'+uuid.uuid4().hex+'.tmp')
+    try:
+        tmp.write_text(json.dumps(data,ensure_ascii=False),encoding='utf8')
+        for attempt in range(11):
+            try:
+                os.replace(tmp,path)
+                return
+            except OSError as e:
+                if not cf_file_busy(e) or attempt==10:raise
+                time.sleep(min(.025*2**attempt,.5))
+    finally:
+        try:tmp.unlink(missing_ok=True)
+        except OSError:pass
+
+def cf_write_progress(path,message):
+    # One analysis worker appends progress records instead of replacing a file
+    # while the server is reading it. An interrupted record is isolated by the
+    # leading newline, and never invalidates an earlier complete record.
+    payload=b'\n'+json.dumps({'message':str(message)[:2000]},ensure_ascii=False).encode('utf8')+b'\n'
+    for attempt in range(3):
+        try:
+            with path.open('ab') as out:out.write(payload)
+            return True
+        except OSError as e:
+            if not cf_file_busy(e):raise
+            if attempt<2:time.sleep(.025*(attempt+1))
+    # Missing an individual progress update must not discard the analysis.
+    return False
+
+def cf_read_progress(path,offset):
+    # Advance only past complete lines. Never report partial JSON as progress.
+    latest=None
+    with path.open('rb') as f:
+        f.seek(offset)
+        chunk=f.read(128*1024)
+    boundary=chunk.rfind(b'\n')+1
+    if not boundary:return offset,None
+    for line in chunk[:boundary].split(b'\n'):
+        if not line:continue
+        try:
+            message=json.loads(line).get('message')
+            if isinstance(message,str):latest=message
+        except (ValueError,AttributeError):pass
+    return offset+boundary,latest
 def cf_analysis_child(directory):
     global performance_mode
     d=Path(directory);cfg=json.loads((d/'request.json').read_text(encoding='utf8'));p=d/'video'
     performance_mode=cfg.get('performance',performance_mode)
     last=[0.]
+    report_lock=threading.Lock()
     def report(message):
-        now=time.monotonic()
-        if now-last[0]>=.15:
-            cf_atomic_json(d/'progress.json',{'message':str(message)})
-            last[0]=now
+        with report_lock:
+            now=time.monotonic()
+            if now-last[0]>=.15:
+                cf_write_progress(d/'progress.ndjson',message)
+                last[0]=now
     try:
         if cfg['kind']=='ai':
             result=analyze(p,cfg['min'],cfg['max'],cfg['count'],report,cfg['av'],features=cfg['features'])
@@ -1659,16 +1710,16 @@ def cf_run_analysis(d,cfg,j,key,timeout):
     with (d/'worker.log').open('wb') as log:
         p=subprocess.Popen([sys.executable,'-u','-c','import sys,server; server.cf_analysis_child(sys.argv[1])',str(d)],cwd=str(Path(__file__).resolve().parent),stdout=log,stderr=log,**opts)
         deadline=time.monotonic()+timeout
-        last_progress=time.monotonic();progress_stamp=None
+        last_progress=time.monotonic();progress_offset=0
         try:
             while p.poll() is None:
                 if j['cancel']:raise RuntimeError('Анализ отменён')
                 if time.monotonic()>deadline:raise RuntimeError('Превышено время анализа. Попробуйте короткий фрагмент или быстрый режим.')
                 try:
-                    phase=d/'progress.json';stamp=phase.stat().st_mtime_ns
-                    if stamp!=progress_stamp:
-                        j['message']=json.loads(phase.read_text(encoding='utf8'))['message']
-                        progress_stamp=stamp;last_progress=time.monotonic()
+                    progress_offset,message=cf_read_progress(d/'progress.ndjson',progress_offset)
+                    if message is not None:
+                        j['message']=message
+                        last_progress=time.monotonic()
                 except (OSError,ValueError,KeyError):pass
                 if cfg['kind'] in ('scene','bumper') and time.monotonic()-last_progress>150:
                     raise RuntimeError('Анализ не передаёт прогресс более 150 с. Последний этап: '+j['message'])
