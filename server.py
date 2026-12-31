@@ -2889,6 +2889,26 @@ def refresh_cached_timeline(key,job):
 
 
 
+# A small public appearance endpoint; no license data or request credentials leave this PC.
+_cf_seasonal_lock=threading.Lock()
+_cf_seasonal_cache={'at':-1e9,'value':{'season':'off','intensity':'balanced','animation':False}}
+def cf_seasonal():
+    with _cf_seasonal_lock:
+        tick=time.monotonic()
+        if tick-_cf_seasonal_cache['at']<25:return _cf_seasonal_cache['value']
+        value={'season':'off','intensity':'balanced','animation':False}
+        try:
+            url='https://clipforge-ai-studio-dp3.pages.dev/api/seasonal'
+            req=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'ClipForge-Seasonal'})
+            with urllib.request.urlopen(req,timeout=5) as response:
+                if response.geturl()!=url:raise ValueError('Unexpected seasonal endpoint')
+                data=json.loads(response.read(2048))
+            if data.get('season') in ('off','winter','spring','summer','autumn') and data.get('intensity') in ('minimal','balanced','festive') and type(data.get('animation')) is bool:
+                value={k:data[k] for k in ('season','intensity','animation')}
+        except Exception:pass
+        _cf_seasonal_cache.update(at=time.monotonic(),value=value)
+        return value
+
 class Handler(SimpleHTTPRequestHandler):
     def tail_ok(self):
         return bool(tail_active['host'] and tail_active['peer'] and self.headers.get('Host')==tail_active['host']+':'+str(PORT) and self.client_address[0]==tail_active['peer'] and self.connection.getsockname()[0]==tail_active['host'])
@@ -3686,6 +3706,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.reply(403,{'error':'Только локальный ПК'})
         if EDITION=='CLIENT' and path.startswith(('/api/power/','/api/reference/')):
             return self.reply(403,{'error':'Недоступно в CLIENT'})
+        if path=='/api/seasonal':return self.reply(200,cf_seasonal())
         if path=='/api/edition': return self.reply(200,{'edition':'SITE' if SITE_MODE and EDITION=='OWNER' else EDITION,'version':release.identity()[2],'engine':'4.9.4','studio_only':False,'licensed':edition_status()['active'],'site':SITE_MODE,'store_url':getattr(edition_config,'CLOUD_URL','') if EDITION=='CLIENT' else ''})
         if path=='/api/desktop/storage':return self.storage_request(path,get=True)
         if path=='/api/desktop/encoding':return self.encoding_request(path,get=True)
