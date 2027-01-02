@@ -95,7 +95,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
       <strong>Лицензия CLIENT</strong><div id="cf51LicenseInfo" role="status"></div><div id="cfLicenseCountdown" role="status"></div>
       <label>Лицензионный ключ CF-…<input id="cfCloudCode" autocomplete="off" spellcheck="false" type="password" placeholder="Вставьте полученный ключ"></label>
       <div class="cf-license-actions"><button id="cfCloudActivate" class="cf51-primary" type="button">Активировать</button><button id="cfCloudRefresh" type="button">Проверить лицензию</button></div>
-      <div id="cfLicenseAction" role="status" aria-live="polite"></div>
+      <button id="cfStartTrial" class="cf51-primary" type="button" hidden>Начать пробный период</button><div id="cfLicenseAction" role="status" aria-live="polite"></div>
       <div class="cf-license-actions"><a id="cfStoreLink" hidden target="_blank" rel="noopener noreferrer">Получить лицензию</a><a id="cfRenewLink" hidden target="_blank" rel="noopener noreferrer">Продлить лицензию</a></div>
       <button id="cfCopyLicense" hidden type="button">Копировать сохранённый ключ</button><p class="cf51-storage-note">Один ключ · 1 ПК + 1 Android</p>
       <details><summary>Код компьютера и старая JSON-лицензия</summary><label>Код компьютера<input id="cf51Machine" readonly></label><button id="cf51Copy" type="button">Копировать / выделить код</button><label>Файл лицензии (.json)<input id="cf51LicenseFile" type="file" accept=".json,application/json"></label><button id="cf51Activate" type="button">Импортировать JSON</button></details>
@@ -222,7 +222,7 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
     $('cf51Machine').value=l.machine||'';$('cf51LicenseInfo').textContent=l.active?formatLicense(l):(l.error||'Не активирована');
     const countdown=$('cfLicenseCountdown');countdown.dataset.warn=String(days!==null&&days<=7);
     countdown.textContent=days===null?'':l.active?(days===0?'Срок истёк':'Осталось дней: '+days):'Последний подтверждённый срок: '+new Date(known*1000).toLocaleString();
-    $('cfCopyLicense').hidden=!l.has_cloud_code;
+    $('cfCopyLicense').hidden=!l.has_cloud_code;$('cfStartTrial').hidden=!!l.active;
     licenseBadge.hidden=false;licenseBadge.dataset.warn=String(!l.active||days!==null&&days<=7);
     licenseBadge.textContent=l.active?(days===null?'Лицензия активна':'Лицензия · '+days+' дн.'):days===0?'Лицензия · срок истёк':'Лицензия · проверить';
     const tier=licenseReminderTier(days);
@@ -379,13 +379,14 @@ function formatLicense(l){const d=t=>new Date(t*1000).toLocaleString();if(l.sour
   function licenseAction(fn){return async()=>{
     if(licenseActionBusy)return;licenseActionBusy=true;
     const result=$('cfLicenseAction');result.textContent='Проверяем…';result.dataset.error='false';
-    const buttons=['cfCloudActivate','cfCloudRefresh','cfCopyLicense','cf51Activate'].map($);buttons.forEach(b=>b.disabled=true);
+    const buttons=['cfCloudActivate','cfCloudRefresh','cfCopyLicense','cf51Activate','cfStartTrial'].map($);buttons.forEach(b=>b.disabled=true);
     try{result.textContent=await fn();}catch(e){result.textContent=e.message||'Не удалось выполнить действие';result.dataset.error='true';}
     finally{buttons.forEach(b=>b.disabled=false);licenseActionBusy=false;}
   };}
   $('cf51Copy').onclick=()=>{$('cf51Machine').focus();$('cf51Machine').select();try{document.execCommand('copy');}catch(_){}};
   $('cf51Activate').onclick=licenseAction(async()=>{const f=$('cf51LicenseFile').files[0];if(!f||f.size>65536)throw Error('Выберите файл лицензии');const result=await api('/api/license/activate',JSON.parse(await f.text()));renderLicense(result);if(!result.active)throw Error(result.error||'Лицензия не активирована');await refresh().catch(()=>{});return 'Лицензия принята';});
   $('cfCloudActivate').onclick=licenseAction(async()=>{const code=$('cfCloudCode').value.trim();if(!/^CF-[0-9a-f]{64}$/i.test(code))throw Error('Вставьте полный ключ CF-… (64 символа после CF-)');const result=await api('/api/license/cloud/activate',{code});renderLicense(result);if(!result.active)throw Error(result.error||'Лицензия не активирована');$('cfCloudCode').value='';await refresh().catch(()=>{});return 'Лицензия активирована';});
+  $('cfStartTrial').onclick=licenseAction(async()=>{if(!confirm('Начать бесплатный пробный период? Срок начнётся сейчас.'))return '';const result=await api('/api/license/cloud/trial',{});renderLicense(result);await refresh().catch(()=>{});return 'Пробный период активирован';});
   $('cfCloudRefresh').onclick=licenseAction(async()=>{try{const result=await api('/api/license/cloud/refresh',{});renderLicense(result);if(!result.active)throw Error(result.error||'Лицензия не активирована');await refresh().catch(()=>{});return 'Лицензия проверена';}catch(e){try{renderLicense(await api('/api/license/status'));}catch(_){}throw e;}});
   $('cfCopyLicense').onclick=licenseAction(async()=>{if(!confirm('Скопировать личный ключ в буфер обмена Windows? Не передавайте его другим.'))return '';await api('/api/license/cloud/copy',{confirm:true});return 'Ключ скопирован. Вставьте его на странице продления.';});
   $('cfCloudCode').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('cfCloudActivate').click();}});

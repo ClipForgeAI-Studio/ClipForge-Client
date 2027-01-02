@@ -366,6 +366,27 @@ def cloud_activate(profile,code):
         atomic(profile/'cloud-lease.json',canonical(doc))
         (profile/'cloud-last-lease.json').unlink(missing_ok=True)
         return license_status(profile)
+def cloud_trial(profile):
+    from urllib.request import Request,build_opener,HTTPRedirectHandler
+    from urllib.error import HTTPError,URLError
+    with _cloud_lock:
+        if license_status(profile).get('active'):raise ValueError('Уже есть действующая лицензия')
+        url,_=cloud_config()
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self,*args,**kwargs):raise ValueError('Сервер лицензий изменил адрес')
+        req=Request(url+'/api/trial/start',data=canonical({'product':'clipforge','platform':'windows','machine':machine_id()}),headers={'Content-Type':'application/json','User-Agent':'ClipForge-CLIENT'},method='POST')
+        try:
+            with build_opener(NoRedirect()).open(req,timeout=12) as response:raw=response.read(4097)
+        except HTTPError as e:
+            code=e.code;e.close()
+            if code==409:raise ValueError('Пробный период уже использован') from None
+            if code==429:raise ValueError('Слишком много запросов, повторите позднее') from None
+            raise ValueError('Пробный период недоступен') from None
+        except (URLError,OSError):raise ValueError('Нет связи с сервером лицензий') from None
+        if len(raw)>4096:raise ValueError('Некорректный ответ сервера')
+        data=json.loads(raw)
+        if data.get('product')!='clipforge' or not re.fullmatch(r'CF-[0-9a-f]{64}',str(data.get('code',''))):raise ValueError('Некорректный ответ сервера')
+        return cloud_activate(profile,data['code'])
 def cloud_refresh(profile):
     with _cloud_lock:
         try:code=_read_cloud_code(profile)

@@ -1,3 +1,84 @@
+# A private downloader subprocess is dispatched before any server startup, updater
+# recovery, license/UI initialization or listening socket. Cookies travel via stdin
+# only; neither credentials, signed URLs nor raw exceptions enter the journal.
+def _cf_yt_child():
+    import sys, json, io, math, time, contextlib
+    out=sys.stdout
+    def emit(event,**fields):
+        out.write(json.dumps({'event':event,**fields},ensure_ascii=True,allow_nan=False)+'\n');out.flush()
+    def number(v):
+        return v if isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) else None
+    def title(v):
+        return ''.join(c for c in str(v or '') if c.isprintable()).strip()[:300]
+    def metadata(info):
+        if not isinstance(info,dict):return {}
+        return {'title':title(info.get('title')),'duration':number(info.get('duration')),
+                'vcodec':title(info.get('vcodec')),'acodec':title(info.get('acodec')),
+                **{k:number(info.get(k)) for k in ('width','height','fps')}}
+    def report(info):
+        t=title((info or {}).get('title'))
+        if t and t!=last_title[0]:
+            last_title[0]=t;emit('metadata',title=t)
+    def match(info,**kwargs):
+        report(info);return None
+    def progress(d):
+        report(d.get('info_dict'))
+        now=time.monotonic();state=d.get('status')
+        if state!='finished' and now-last_progress[0]<.25:return
+        last_progress[0]=now
+        total=number(d.get('total_bytes')) or number(d.get('total_bytes_estimate')) or 0
+        downloaded=number(d.get('downloaded_bytes')) or 0
+        emit('progress',percent=min(99,max(0,round(100*downloaded/total))) if total else 0,
+             speed=number(d.get('speed')),eta=number(d.get('eta')),downloaded=downloaded,total=total)
+    def post(d):
+        report(d.get('info_dict'))
+        if d.get('status')=='started':emit('merge')
+    class PrivateLog:
+        def debug(self,msg):pass
+        def warning(self,msg):pass
+        def error(self,msg):pass
+    last_title=[''];last_progress=[0.]
+    try:
+        # Read after the parent has established its process-tree ownership.
+        payload=json.loads(sys.stdin.buffer.read(8*1024*1024+1))
+        opts=payload['options'];ident=payload['ident']
+        if payload.get('cookie_text') is not None:opts['cookiefile']=io.StringIO(payload['cookie_text'])
+        if 'cookiesfrombrowser' in opts:opts['cookiesfrombrowser']=tuple(opts['cookiesfrombrowser'])
+        opts.update(progress_hooks=[progress],postprocessor_hooks=[post],match_filter=match,
+                    logger=PrivateLog(),retry_sleep_functions={'fragment':lambda n:3})
+        with contextlib.redirect_stdout(sys.stderr):
+            import yt_dlp
+            with yt_dlp.YoutubeDL(opts) as y:
+                info=y.extract_info('https://www.youtube.com/watch?v='+ident,download=True)
+        if not info:raise ValueError('Видео недоступно')
+        data=metadata(info);data['requested_formats']=[metadata(f) for f in (info.get('requested_formats') or [])[:12]]
+        emit('result',info=data)
+    except Exception as e:
+        # Pass diagnostics only in the private pipe so the parent can retain
+        # existing retry/access rules. Never print raw diagnostics to the user.
+        seen=set();pending=[e];messages=[];status=None;retry_after=None
+        while pending and len(seen)<16:
+            x=pending.pop()
+            if not isinstance(x,BaseException) or id(x) in seen:continue
+            seen.add(id(x));messages.append(str(x)[:2500])
+            for key in ('status','status_code','code'):
+                v=getattr(x,key,None)
+                if isinstance(v,int) and 400<=v<=599:status=v
+            h=getattr(x,'headers',None) or getattr(getattr(x,'response',None),'headers',None)
+            try:
+                v=h.get('Retry-After') if h is not None else None
+                if v:retry_after=str(v)[:256]
+            except Exception:pass
+            pending.extend((getattr(x,'__cause__',None),getattr(x,'__context__',None),getattr(x,'cause',None)))
+            d=getattr(x,'exc_info',None)
+            if isinstance(d,tuple) and len(d)>1:pending.append(d[1])
+        emit('error',message=' '.join(messages)[:4000],status=status,retry_after=retry_after)
+        raise SystemExit(1)
+
+if __name__=='__main__' and __import__('sys').argv[1:]==['--cf-yt-attempt']:
+    _cf_yt_child()
+    raise SystemExit(0)
+
 # Recover an interrupted SITE update before importing replaceable modules.
 if __name__=='__main__':
     import updater as _site_updater
@@ -2059,6 +2140,160 @@ def yt_wait(job,until,phase,reason=None):
         time.sleep(min(.25,remaining))
     job.update(retry_in=0,retry_reason=None)
 
+class YTProcessTree:
+    """Own the downloader and all its FFmpeg/Deno children, never unrelated tasks."""
+    def __init__(self,p):
+        self.p=p;self.handle=None;self.k=None
+        if os.name!='nt':return
+        # The worker waits for input before spawning anything. Assign its job
+        # object first, so no child can escape the cancellation boundary.
+        import ctypes
+        from ctypes import wintypes as w
+        class Basic(ctypes.Structure):
+            _fields_=[('PerProcessUserTimeLimit',ctypes.c_longlong),('PerJobUserTimeLimit',ctypes.c_longlong),
+                      ('LimitFlags',w.DWORD),('MinimumWorkingSetSize',ctypes.c_size_t),('MaximumWorkingSetSize',ctypes.c_size_t),
+                      ('ActiveProcessLimit',w.DWORD),('Affinity',ctypes.c_size_t),('PriorityClass',w.DWORD),('SchedulingClass',w.DWORD)]
+        class IOCounters(ctypes.Structure):
+            _fields_=[(n,ctypes.c_ulonglong) for n in ('ReadOperationCount','WriteOperationCount','OtherOperationCount','ReadTransferCount','WriteTransferCount','OtherTransferCount')]
+        class Ext(ctypes.Structure):
+            _fields_=[('BasicLimitInformation',Basic),('IoInfo',IOCounters),('ProcessMemoryLimit',ctypes.c_size_t),
+                      ('JobMemoryLimit',ctypes.c_size_t),('PeakProcessMemoryUsed',ctypes.c_size_t),('PeakJobMemoryUsed',ctypes.c_size_t)]
+        k=ctypes.WinDLL('kernel32',use_last_error=True);self.k=k
+        k.CreateJobObjectW.argtypes=[ctypes.c_void_p,w.LPCWSTR];k.CreateJobObjectW.restype=w.HANDLE
+        k.SetInformationJobObject.argtypes=[w.HANDLE,ctypes.c_int,ctypes.c_void_p,w.DWORD];k.SetInformationJobObject.restype=w.BOOL
+        k.AssignProcessToJobObject.argtypes=[w.HANDLE,w.HANDLE];k.AssignProcessToJobObject.restype=w.BOOL
+        k.TerminateJobObject.argtypes=[w.HANDLE,w.UINT];k.TerminateJobObject.restype=w.BOOL
+        k.CloseHandle.argtypes=[w.HANDLE];k.CloseHandle.restype=w.BOOL
+        h=k.CreateJobObjectW(None,None)
+        if not h:raise OSError(ctypes.get_last_error(),'Не удалось создать группу загрузки YouTube')
+        self.handle=h
+        cfg=Ext();cfg.BasicLimitInformation.LimitFlags=0x2000 # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k.SetInformationJobObject(h,9,ctypes.byref(cfg),ctypes.sizeof(cfg)) or not k.AssignProcessToJobObject(h,w.HANDLE(int(p._handle))):
+            err=ctypes.get_last_error();k.CloseHandle(h);self.handle=None
+            raise OSError(err,'Не удалось изолировать процесс YouTube')
+    def close(self):
+        p=self.p
+        if self.handle is not None:
+            self.k.TerminateJobObject(self.handle,1)
+            self.k.CloseHandle(self.handle);self.handle=None
+        elif os.name!='nt':
+            import signal
+            try:os.killpg(p.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+        if p.poll() is None:
+            try:p.kill()
+            except OSError:pass
+        p.wait()
+
+class YTAttemptError(RuntimeError):
+    def __init__(self,event):
+        super().__init__(event.get('message') or 'Ошибка загрузчика')
+        self.status=event.get('status')
+        self.headers={'Retry-After':event.get('retry_after')} if event.get('retry_after') else {}
+
+YT_MERGE_IDLE=120
+YT_DOWNLOAD_IDLE=180
+def yt_activity(folder):
+    """Track actual writes, not a cosmetic percentage or elapsed wall time."""
+    files=[]
+    try:
+        for p in folder.iterdir():
+            try:
+                if p.is_file() and not p.is_symlink():
+                    st=p.stat();files.append((p.name,st.st_size,st.st_mtime_ns))
+            except OSError:pass
+    except OSError:pass
+    return tuple(sorted(files))
+
+def yt_set_title(job,title):
+    if not isinstance(title,str):return
+    title=''.join(c for c in title if c.isprintable()).strip()[:180]
+    if not title or title==job.get('video_id') or title==job.get('title'):return
+    with yt_queue_lock:
+        job['title']=title
+        key=job.get('_key')
+        if key:yt_journal.update(key,job)
+
+def yt_run_attempt(job,ident,folder,opts):
+    # No raw stdout/stderr, cookies or signed URLs reach the logs/journal.
+    # The child communicates bounded, structured messages over inherited pipes.
+    options={k:v for k,v in opts.items() if k not in ('logger','progress_hooks','postprocessor_hooks','retry_sleep_functions','cookiefile')}
+    cookie=opts.get('cookiefile')
+    payload=json.dumps({'ident':ident,'options':options,'cookie_text':cookie.getvalue() if cookie is not None else None},ensure_ascii=True).encode('utf8')
+    exe=Path(sys.executable)
+    if os.name=='nt' and exe.name.lower()=='pythonw.exe' and exe.with_name('python.exe').is_file():exe=exe.with_name('python.exe')
+    proc=subprocess.Popen([str(exe),'-B','-u',str(Path(__file__).resolve()),'--cf-yt-attempt'],
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                          start_new_session=os.name!='nt',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    tree=None;reader=None;writer=None;events=queue.Queue()
+    def read_events():
+        try:
+            while True:
+                line=proc.stdout.readline(65537)
+                if not line:break
+                if len(line)>65536:break
+                try:msg=json.loads(line)
+                except (ValueError,UnicodeError):continue
+                if isinstance(msg,dict):events.put(msg)
+        finally:events.put({'event':'eof'})
+    def send():
+        try:proc.stdin.write(payload);proc.stdin.flush()
+        except (OSError,ValueError):pass
+        finally:
+            try:proc.stdin.close()
+            except OSError:pass
+    try:
+        tree=YTProcessTree(proc)
+        reader=threading.Thread(target=read_events,daemon=True);reader.start()
+        writer=threading.Thread(target=send,daemon=True);writer.start()
+        result=None;error=None;last=time.monotonic();checked=last;activity=yt_activity(folder);last_bytes=None
+        while True:
+            if job.get('cancel'):raise InterruptedError('Скачивание отменено')
+            now=time.monotonic()
+            if now-checked>=1:
+                checked=now;new_activity=yt_activity(folder)
+                if new_activity!=activity:activity=new_activity;last=now
+            merging=job.get('phase')=='merge'
+            if now-last>(YT_MERGE_IDLE if merging else YT_DOWNLOAD_IDLE):
+                raise RuntimeError('Объединение видео и звука остановлено: FFmpeg не записывает данные.' if merging else 'Загрузка остановлена: нет активности загрузчика.')
+            try:message=events.get(timeout=.2)
+            except queue.Empty:continue
+            event=message.get('event')
+            if event=='eof':break
+            if event=='metadata':yt_set_title(job,message.get('title'));last=time.monotonic()
+            elif event=='progress':
+                # Multiple streams can reset download progress; never show 100 before save.
+                job.update(phase='download',percent=max(0,min(99,int(message.get('percent') or 0))),speed=message.get('speed'),eta=message.get('eta'))
+                transferred=(message.get('downloaded'),message.get('total'))
+                if transferred!=last_bytes:last_bytes=transferred;last=time.monotonic()
+            elif event=='merge':
+                if job.get('phase')!='merge':job.update(phase='merge',percent=0,speed=None,eta=None);last=time.monotonic()
+            elif event=='result':result=message.get('info');last=time.monotonic()
+            elif event=='error':error=YTAttemptError(message);last=time.monotonic()
+        # EOF alone does not prove that a child is gone; bound its exit and
+        # clean up the owned process tree before releasing the queue.
+        until=time.monotonic()+5
+        while proc.poll() is None:
+            if job.get('cancel'):raise InterruptedError('Скачивание отменено')
+            if time.monotonic()>until:raise RuntimeError('Загрузчик не завершился после обработки.')
+            time.sleep(.1)
+        if job.get('cancel'):raise InterruptedError('Скачивание отменено')
+        if error:raise error
+        if proc.returncode!=0 or not isinstance(result,dict):raise RuntimeError('Загрузчик завершился без результата.')
+        yt_set_title(job,result.get('title'))
+        return result
+    finally:
+        if tree is not None:tree.close()
+        else:
+            if proc.poll() is None:proc.kill()
+            proc.wait()
+        for t in (reader,writer):
+            if t is not None:t.join(timeout=2)
+        for f in (proc.stdin,proc.stdout):
+            try:f.close()
+            except OSError:pass
+
+
 def yt_download_with_retry(job,ident,folder,options):
     global yt_next_start
     yt_wait(job,yt_next_start,'cooldown')
@@ -2080,8 +2315,7 @@ def yt_download_with_retry(job,ident,folder,options):
                     if yt_auth_state['generation']!=job.get('_auth_generation'):
                         job['cancel']=True
                         raise InterruptedError('Авторизация отключена')
-            with yt_engine().YoutubeDL(opts) as y:
-                info=y.extract_info('https://www.youtube.com/watch?v='+ident,download=True)
+            info=yt_run_attempt(job,ident,attempt_dir,opts)
             if job.get('cancel'):raise InterruptedError('Скачивание отменено')
             if not info:raise ValueError('Видео недоступно')
             job.pop('http_status',None);job.pop('auth_required',None)
@@ -2132,8 +2366,8 @@ def yt_phase_label(job):
         return (job.get('retry_reason') or 'Ошибка сети')+' · повтор '+str(min(job.get('attempt',1)+1,YT_ATTEMPTS))+'/'+str(YT_ATTEMPTS)+' через '+str(job.get('retry_in',0))+' с'
     if job.get('phase')=='cooldown':
         return 'Пауза между загрузками: '+str(job.get('retry_in',0))+' с'
-    return str(job.get('phase',''))
-
+    return {'download':'Скачивание','merge':'Объединение видео и звука','remux':'Упаковка MP4','convert':'Конвертация FFmpeg','convert_cpu':'Конвертация CPU','waiting_codec':'Ожидание очереди обработки','saving':'Сохранение файла','queued':'В очереди','recovered':'Восстановлено','done':'Готово','error':'Ошибка'}.get(job.get('phase'),str(job.get('phase','')))
+ 
 # Durable, private queue: no cookies, authorization tokens, raw exceptions or URLs.
 class YTJournal:
     MAX_ACTIVE=500
@@ -2282,7 +2516,11 @@ def yt_safe_error(exc):
         'Авторизация отключена на ПК. Включите её и повторите загрузку.',
         'Видео недоступно','Видео не получено','MP4 не получен; проверьте FFmpeg',
         'Сохранённый исходник повреждён','Сохранённое видео не найдено','Сохранённое видео изменилось',
-        'Недостаточно места для новых загрузок')
+        'Недостаточно места для новых загрузок',
+        'Объединение видео и звука остановлено: FFmpeg не записывает данные.',
+        'Загрузка остановлена: нет активности загрузчика.',
+        'Конвертация остановлена: FFmpeg не записывает данные.',
+        'Загрузчик не завершился после обработки.','Загрузчик завершился без результата.')
     if text in safe_messages:return text
     for base in ('YouTube отказал в доступе (HTTP 403). Проверьте доступность видео и обновите yt-dlp.',
                  'YouTube ограничил частоту запросов (HTTP 429). Попробуйте позднее.'):
@@ -2358,8 +2596,11 @@ def yt_has_busy(include_transfer=True):
 
 def yt_public(key,job):
     return {**{k:v for k,v in job.copy().items() if k not in ('folder','path','output_root') and not k.startswith('_')},'id':key,
-            'retained':job.get('_stage') in ('ready','committing'),'retryable':job['state']=='error' and not job.get('_unrecoverable'),
+            'retained':job.get('_stage') in ('ready','committing'),'retryable':job['state']=='error' and not job.get('cancel') and not job.get('_unrecoverable'),
             'can_cancel':job['state'] in ('queued','running') and not job.get('cancel') and job.get('phase')!='saving' and job.get('_stage')!='committing',
+            'removable':job.get('_stage')=='terminal' and job['state'] in ('done','error') and not job.get('_unrecoverable'),
+            'cancelled':job['state']=='error' and bool(job.get('cancel')),
+            'indeterminate':job['state']=='running' and job.get('phase') in ('merge','saving','auth','waiting_codec'),
             'output_missing':job['state']=='done' and not storage.file_available(job.get('saved_path',''))}
 
 def yt_queue_loop():
@@ -2384,6 +2625,7 @@ def yt_queue_loop():
                         if job.get('cancel'):raise InterruptedError('Скачивание отменено')
                     work=yt_journal.work(key);work.mkdir(exist_ok=True)
                     if work.is_symlink():raise ValueError('Недопустимая папка задания')
+                    job['_key']=key
                     job['folder']=tempfile.mkdtemp(prefix='work-',dir=work)
                     yt_worker(key,job['video_id'],job['quality'])
             except Exception as e:
@@ -2408,7 +2650,7 @@ def yt_enqueue(items,quality,delivery,auth_generation=None):
     clean=[]
     for item in items:
         if not isinstance(item,dict) or not isinstance(item.get('id'),str) or not re.fullmatch(r'[A-Za-z0-9_-]{11}',item['id']):raise ValueError('Некорректная ссылка YouTube')
-        clean.append((item['id'],str(item.get('title') or item['id'])[:180]))
+        clean.append((item['id'],''.join(c for c in str(item.get('title') or '') if c.isprintable()).strip()[:180] or 'Видео YouTube · '+item['id']))
     yt_engine()
     keys=[];output_root=str(storage.chosen('downloads'))
     with yt_queue_lock:
@@ -2457,13 +2699,9 @@ def yt_retry_failed(ids,auth_generation=None):
 def yt_worker(key,ident,quality):
     job=yt_downloads[key]; folder=Path(job['folder'])
     try:
-        def progress(d):
-            if job.get('cancel'): raise RuntimeError('Скачивание отменено')
-            total=d.get('total_bytes') or d.get('total_bytes_estimate') or 0
-            job.update(phase='download',percent=min(99,round(100*d.get('downloaded_bytes',0)/total)) if total else 0,speed=d.get('speed'),eta=d.get('eta'))
         cap='' if quality=='max' else '[height<='+quality+']'
-        opts={'cachedir':str(ALPHA_PROFILE/'cache'/'yt-dlp'),'quiet':True,'noplaylist':True,'format':f'bestvideo{cap}+bestaudio/best{cap}','merge_output_format':'mkv','progress_hooks':[progress],'postprocessor_hooks':[lambda d: job.update(phase='merge',speed=None,eta=None) if d.get('status')=='started' else None],'socket_timeout':25,
-              'retries':0,'fragment_retries':1,'extractor_retries':0,'concurrent_fragment_downloads':1,'skip_unavailable_fragments':False,'sleep_interval_requests':1,'sleep_interval':2,'retry_sleep_functions':{'fragment':lambda n:3}}
+        opts={'cachedir':str(ALPHA_PROFILE/'cache'/'yt-dlp'),'quiet':True,'noplaylist':True,'format':f'bestvideo{cap}+bestaudio/best{cap}','merge_output_format':'mkv','socket_timeout':25,
+              'retries':0,'fragment_retries':1,'extractor_retries':0,'concurrent_fragment_downloads':1,'skip_unavailable_fragments':False,'sleep_interval_requests':1,'sleep_interval':2}
         opts['ffmpeg_location']=yt_ffmpeg_location(folder)
         info,attempt_dir=yt_download_with_retry(job,ident,folder,opts)
         path=attempt_dir/(ident+'.mp4')
@@ -2496,15 +2734,27 @@ def yt_worker(key,ident,quality):
                 progress_file.write_text('')
                 decoder,filters,cpu=thread_budget(performance_mode)
                 proc=subprocess.Popen(command[:1]+['-progress',str(progress_file),'-nostats','-threads',str(decoder),'-filter_threads',str(filters)]+command[1:]+['-threads',str(cpu),'-movflags','+faststart',str(target)],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,stdin=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)|ffmpeg_background_priority())
-                while True:
-                    try: _,err=proc.communicate(timeout=1);break
-                    except subprocess.TimeoutExpired:
-                        if job.get('cancel'): proc.kill();proc.communicate();raise RuntimeError('Скачивание отменено')
-                        try:
-                            values=re.findall(r'out_time_us=(\d+)',progress_file.read_text())
-                            if values and duration: job.update(percent=min(99,int(int(values[-1])/1000000/duration*100)))
-                        except OSError: pass
-                return proc.returncode,err
+                last=time.monotonic();last_size=-1;last_time=-1
+                try:
+                    while True:
+                        if job.get('cancel'):raise InterruptedError('Скачивание отменено')
+                        try: _,err=proc.communicate(timeout=1);break
+                        except subprocess.TimeoutExpired:
+                            try:
+                                size=target.stat().st_size
+                                if size!=last_size:last_size=size;last=time.monotonic()
+                            except OSError:pass
+                            try:
+                                values=re.findall(r'out_time_us=(\d+)',progress_file.read_text())
+                                if values:
+                                    t=int(values[-1])
+                                    if t>last_time:last_time=t;last=time.monotonic()
+                                    if duration:job.update(percent=min(99,int(t/1000000/duration*100)))
+                            except OSError:pass
+                            if time.monotonic()-last>YT_MERGE_IDLE:raise RuntimeError('Конвертация остановлена: FFmpeg не записывает данные.')
+                    return proc.returncode,err
+                finally:
+                    if proc.poll() is None:proc.kill();proc.communicate()
             code,err=1,b'No encoder available'
             if copy_video:code,err=convert(cmd)
             if code and not job.get('cancel'):
@@ -2524,7 +2774,7 @@ def yt_worker(key,ident,quality):
             source.unlink();target.replace(path)
         if job.get('cancel'): raise RuntimeError('Скачивание отменено')
         if not path.is_file() or not path.stat().st_size: raise ValueError('MP4 не получен; проверьте FFmpeg')
-        name=media_filename(info.get('title') or ident,title=True)
+        name=media_filename(info.get('title') or job.get('title') or ident,title=True)
         job.update(name=name,width=video.get('width'),height=video.get('height'),fps=video.get('fps'),speed=None,eta=None)
         with yt_queue_lock:
             if job.get('cancel'):raise InterruptedError('Скачивание отменено')
@@ -3127,6 +3377,7 @@ class Handler(SimpleHTTPRequestHandler):
             if path=='/api/license/activate':return self.reply(200,release.activate(ALPHA_PROFILE,data))
             if path=='/api/license/cloud/activate':return self.reply(200,release.cloud_activate(ALPHA_PROFILE,str(data.get('code',''))))
             if path=='/api/license/cloud/refresh':return self.reply(200,release.cloud_refresh(ALPHA_PROFILE))
+            if path=='/api/license/cloud/trial':return self.reply(200,release.cloud_trial(ALPHA_PROFILE))
             if path=='/api/license/cloud/copy':
                 if EDITION!='CLIENT' or not self.origin_ok(False) or data.get('confirm') is not True:return self.reply(403,{'error':'Подтвердите копирование на локальном ПК'})
                 return self.reply(200,release.copy_cloud_key(ALPHA_PROFILE))
@@ -3222,7 +3473,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith(('/api/license/','/api/connection/','/api/release/')):
             if not self.local_only() or not self.origin_ok(True):return self.reply(403,{'error':'Denied'})
             return self.edition_post(path)
-        if EDITION=='CLIENT' and path not in ('/api/analysis/cancel','/api/desktop/tray','/api/editor/proxy/cancel','/api/export/reservations/heartbeat','/api/export/reservations/release','/api/export/cancel','/api/preview/cancel','/api/export/cancel-all','/api/export/ack','/api/performance','/api/yt/cancel','/api/yt/clear') and not edition_status()['active']:
+        if EDITION=='CLIENT' and path not in ('/api/analysis/cancel','/api/desktop/tray','/api/editor/proxy/cancel','/api/export/reservations/heartbeat','/api/export/reservations/release','/api/export/cancel','/api/preview/cancel','/api/export/cancel-all','/api/export/ack','/api/performance','/api/yt/cancel','/api/yt/clear','/api/yt/release') and not edition_status()['active']:
             return self.reply(402,{'error':'Активируйте CLIENT в панели версии на ПК'})
 
         prune_export_reservations()
@@ -3518,7 +3769,7 @@ class Handler(SimpleHTTPRequestHandler):
                     if game_mode or power_pending>time.monotonic() or update_state['state'] in ('working','restart'): raise ValueError('Скачивание сейчас недоступно')
                     grant=yt_auth_grant(d,self.local_only())
                     if action=='retry':return self.reply(202,{'ids':yt_retry_failed(d.get('ids'),grant)})
-                    keys=yt_enqueue(d['items'] if action=='batch' else [{'id':d['id']}],d['quality'],'pc' if action=='batch' else 'editor',grant)
+                    keys=yt_enqueue(d['items'] if action=='batch' else [{'id':d['id'],'title':d.get('title')}],d['quality'],'pc' if action=='batch' else 'editor',grant)
                     return self.reply(202,{'ids':keys} if action=='batch' else {'id':keys[0]})
                 with yt_queue_lock:
                     if action=='clear':
@@ -3542,7 +3793,7 @@ class Handler(SimpleHTTPRequestHandler):
                                 task_events.finish('youtube',key,job)
                         return self.reply(200,{'ok':True})
                     if action=='release' and job['state'] not in ('queued','running'):
-                        if job.get('_stage')!='terminal':return self.reply(409,{'error':'Есть сохранённый исходник. Повторите сохранение.'})
+                        if job.get('_stage')!='terminal' or job.get('_unrecoverable'):return self.reply(409,{'error':'Есть сохранённый исходник или журнал, удаление недоступно.'})
                         yt_journal.remove(key);yt_downloads.pop(key,None)
                         return self.reply(200,{'ok':True})
                     if action=='discard' and job['state']=='error' and d.get('confirmed') is True and not job.get('_unrecoverable'):
@@ -3774,7 +4025,7 @@ class Handler(SimpleHTTPRequestHandler):
                 recent=[item for item in entries if item[1].get('state') not in ('running','queued')][-100:]
                 for key,job in active+recent:
                     label={'export':'Экспорт','preview':'Превью','youtube':'YouTube'}[kind]
-                    rows.append({'id':key,'kind':kind,'name':str((job.get('filename') if job.get('state')=='done' else None) or job.get('display_name') or job.get('name') or job.get('title') or label+' '+key[:8])[:260],'state':job.get('state'),'percent':job.get('percent',0),'phase':(yt_phase_label(job) if kind=='youtube' else str(job.get('phase','')))[:160],'saved_path':job.get('saved_path'),'cancel':bool(job.get('cancel')),'cancelled':bool(job.get('cancelled') or (kind=='youtube' and job.get('cancel') and job.get('state')=='error')),'can_cancel':yt_public(key,job)['can_cancel'] if kind=='youtube' else bool(job.get('can_cancel')),'error':str(job.get('error',''))[:500],'encoder':job.get('encoder'),'fps':job.get('fps'),'eta':job.get('eta'),'cache_hit':bool(job.get('cache_hit')),'source_available':kind=='export' and job.get('state') in ('running','queued') and bool(job.get('source_file')) and not job.get('cancel'),'source_start':job.get('source_start',0),'waiting_upload':bool(job.get('waiting_upload')),'uploading':bool(job.get('uploading')),'upload_percent':job.get('upload_percent',0),'upload_bytes':job.get('upload_bytes',0),'upload_total':job.get('upload_total',0),'retryable':yt_public(key,job)['retryable'] if kind=='youtube' else bool(job.get('retryable') and job.get('retry_expires',0)>time.time()),'retained':kind=='youtube' and job.get('_stage') in ('ready','committing'),'retry_expires':job.get('retry_expires',0),'output_missing':bool(job.get('state')=='done' and kind in ('export','youtube') and job.get('saved_path') and not storage.file_available(job['saved_path']))})
+                    rows.append({'id':key,'kind':kind,'name':str((job.get('filename') if job.get('state')=='done' else None) or job.get('display_name') or job.get('name') or job.get('title') or label+' '+key[:8])[:260],'state':job.get('state'),'percent':job.get('percent',0),'phase':(yt_phase_label(job) if kind=='youtube' else str(job.get('phase','')))[:160],'saved_path':job.get('saved_path'),'cancel':bool(job.get('cancel')),'cancelled':bool(job.get('cancelled') or (kind=='youtube' and job.get('cancel') and job.get('state')=='error')),'can_cancel':yt_public(key,job)['can_cancel'] if kind=='youtube' else bool(job.get('can_cancel')),'error':str(job.get('error',''))[:500],'encoder':job.get('encoder'),'fps':job.get('fps'),'eta':job.get('eta'),'cache_hit':bool(job.get('cache_hit')),'source_available':kind=='export' and job.get('state') in ('running','queued') and bool(job.get('source_file')) and not job.get('cancel'),'source_start':job.get('source_start',0),'waiting_upload':bool(job.get('waiting_upload')),'uploading':bool(job.get('uploading')),'upload_percent':job.get('upload_percent',0),'upload_bytes':job.get('upload_bytes',0),'upload_total':job.get('upload_total',0),'retryable':yt_public(key,job)['retryable'] if kind=='youtube' else bool(job.get('retryable') and job.get('retry_expires',0)>time.time()),'retained':kind=='youtube' and job.get('_stage') in ('ready','committing'),'removable':kind=='youtube' and yt_public(key,job)['removable'],'indeterminate':kind=='youtube' and yt_public(key,job)['indeterminate'],'retry_expires':job.get('retry_expires',0),'output_missing':bool(job.get('state')=='done' and kind in ('export','youtube') and job.get('saved_path') and not storage.file_available(job['saved_path']))})
             return self.reply(200,{'jobs':rows,'parallel_video_jobs':1,'sleep_guard':dict(sleep_guard_state)})
         if path=='/api/power/status':
             if not (self.local_only() or self.tail_ok()) or self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'): return self.reply(403,{'error':'Только с ПК или разрешённого Tailscale'})
