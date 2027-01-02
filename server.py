@@ -2376,7 +2376,7 @@ class YTJournal:
     MAX_READY_BYTES=30*1024**3
     FIELDS=('state','phase','percent','video_id','title','quality','delivery','created',
             'output_root','name','filename','size','width','height','fps','cancel','encoder_preference',
-            'error','auth_required','recovered','restart_count')
+            'error','auth_required','recovered','restart_count','finished','_unrecoverable')
     def __init__(self,profile,jobs_root):
         self.folder=profile/'youtube-journal'
         self.media=jobs_root/'yt-jobs'
@@ -2393,7 +2393,7 @@ class YTJournal:
         path=self.path(key)
         if path.is_symlink():raise ValueError('Недопустимый журнал')
         row=json.loads(path.read_text('utf8'))
-        if not isinstance(row,dict) or row.get('id')!=key or row.get('schema')!=1 or row.get('stage') not in ('queued','fetching','ready','committing','terminal'):raise ValueError('Некорректный журнал')
+        if not isinstance(row,dict) or row.get('id')!=key or row.get('schema')!=1 or row.get('stage') not in ('queued','fetching','downloaded','ready','committing','terminal'):raise ValueError('Некорректный журнал')
         job=row['job']
         if job['state'] not in ('queued','running','error','done') or not re.fullmatch('[A-Za-z0-9_-]{11}',job['video_id']) or job['quality'] not in ('720','1080','max') or job['delivery'] not in ('pc','editor'):raise ValueError('Некорректное задание')
         storage.lexical(job['output_root'])
@@ -2434,13 +2434,50 @@ class YTJournal:
             for block in iter(lambda:f.read(4*1024*1024),b''):h.update(block);size+=len(block)
         if not size:raise ValueError('Пустой файл')
         return size,h.hexdigest()
+    def source_path(self,key,row):
+        rel=row.get('source_rel')
+        job=row['job']
+        if not isinstance(rel,str) or not re.fullmatch(r'work-[A-Za-z0-9_-]+/attempt-[0-9]+/'+re.escape(job['video_id'])+r'\.(mkv|mp4|webm|mov|flv|3gp|m4v|ts|avi)',rel,re.I):
+            raise ValueError('Некорректный сохранённый исходник')
+        work=self.work(key);p=work.joinpath(*rel.split('/'))
+        if work.is_symlink() or any(q.is_symlink() for q in (p,p.parent,p.parent.parent)) or p.resolve(strict=True)!=p.absolute():
+            raise ValueError('Недопустимый сохранённый исходник')
+        return p
+    def capture_source(self,key,job,source,info):
+        # First journal the complete download in place. Conversion never owns
+        # or deletes this file; a failed remux can be retried without the network.
+        rel=source.relative_to(self.work(key)).as_posix()
+        clean=lambda m:{k:m.get(k) for k in ('title','duration','vcodec','acodec','width','height','fps') if isinstance(m.get(k),(str,int,float)) and not isinstance(m.get(k),bool)}
+        meta=clean(info);meta['requested_formats']=[clean(f) for f in (info.get('requested_formats') or [])[:12] if isinstance(f,dict)]
+        row={'job':self.snapshot(job),'source_rel':rel}
+        if self.source_path(key,row)!=source:raise ValueError('Некорректный сохранённый исходник')
+        with source.open('r+b') as f:f.flush();os.fsync(f.fileno())
+        size,digest=self.fingerprint(source);job['size']=size
+        job['_media_obtained']=True
+        self.update(key,job,'downloaded',source_rel=rel,source_size=size,source_sha=digest,source_meta=meta,auth_granted=False)
+        job['_stage']='downloaded'
+    def verified_source(self,key,row):
+        p=self.source_path(key,row)
+        if self.fingerprint(p)!=(row.get('source_size'),row.get('source_sha')):raise ValueError('Сохранённый исходник повреждён')
+        info=row.get('source_meta')
+        if not isinstance(info,dict):raise ValueError('Метаданные исходника повреждены')
+        return p,info
     def stage(self,key,job,source):
         dest=self.ready(key)
         if dest.parent.is_symlink():raise ValueError('Недопустимая папка задания')
-        source.replace(dest)
-        with dest.open('r+b') as f:f.flush();os.fsync(f.fileno())
-        size,digest=self.fingerprint(dest);job['size']=size
-        self.update(key,job,'ready',ready_size=size,ready_sha=digest);job['_stage']='ready'
+        # Never rename/delete the only complete file before the ready record is durable.
+        # The link is local to the job volume. Fall back to copying when unsupported.
+        temp=dest.with_name('ready.mp4.part')
+        temp.unlink(missing_ok=True)
+        try:
+            try:os.link(source,temp)
+            except OSError:shutil.copyfile(source,temp)
+            with temp.open('r+b') as f:f.flush();os.fsync(f.fileno())
+            size,digest=self.fingerprint(temp)
+            if size!=source.stat().st_size:raise OSError('Неполная подготовка видео')
+            temp.replace(dest);job['size']=size
+            self.update(key,job,'ready',ready_size=size,ready_sha=digest);job['_stage']='ready'
+        finally:temp.unlink(missing_ok=True)
     def verified_ready(self,key,row):
         p=self.ready(key)
         if p.parent.is_symlink() or self.fingerprint(p)!=(row.get('ready_size'),row.get('ready_sha')):raise ValueError('Сохранённый исходник повреждён')
@@ -2454,7 +2491,8 @@ class YTJournal:
         return None
     def done(self,key,job,target):
         target=Path(target)
-        finished=dict(job,state='done',phase='done',percent=100,saved_path=str(target),path=str(target),filename=target.name,size=target.stat().st_size,speed=None,eta=None,_stage='terminal')
+        if not storage.file_available(target) or not target.stat().st_size:raise OSError('Сохранённое видео не найдено')
+        finished=dict(job,state='done',phase='done',percent=100,finished=time.time(),saved_path=str(target),path=str(target),filename=target.name,size=target.stat().st_size,speed=None,eta=None,_stage='terminal')
         finished.pop('error',None);finished.pop('cancel',None)
         self.update(key,finished,'terminal',target=target.name,auth_granted=False)
         self.clean(key)
@@ -2480,8 +2518,12 @@ class YTJournal:
         row=self.read(key)
         stage=row['stage']
         cancelled=bool(job.get('cancel')) and stage!='committing'
-        job.update(state='error',phase='error',error='Скачивание отменено' if cancelled else message,speed=None,eta=None,retry_in=0)
-        if cancelled or stage in ('queued','fetching'):
+        job.update(state='error',phase='error',finished=time.time(),error='Скачивание отменено' if cancelled else message,speed=None,eta=None,retry_in=0)
+        if stage=='fetching' and job.get('_media_obtained') and not cancelled:
+            # Journal/drive failure after media was obtained: leave private files intact.
+            job['_unrecoverable']=True
+            self.update(key,job,auth_granted=False)
+        elif cancelled or stage in ('queued','fetching'):
             self.update(key,job,'terminal',auth_granted=False);job['_stage']='terminal';self.clean(key)
         else:self.update(key,job,auth_granted=False)
     def stats(self):
@@ -2489,12 +2531,12 @@ class YTJournal:
         retained=ready_bytes=0
         for key,job in yt_downloads.items():
             counts[job['state']]+=1
-            if job.get('_stage') in ('ready','committing'):
+            if job.get('_stage') in ('downloaded','ready','committing'):
                 retained+=1;ready_bytes+=int(job.get('size') or 0)
         return {**counts,'retained':retained,'ready_bytes':ready_bytes,'corrupt':self.corrupt,'max_active':self.MAX_ACTIVE}
     def prune(self):
         # Only completed history, never a recoverable/uncertain file or active job.
-        old=sorted(((j.get('created',0),k) for k,j in yt_downloads.items() if j['state'] in ('done','error') and j.get('_stage')=='terminal' and not j.get('_unrecoverable')),reverse=True)
+        old=sorted(((j.get('finished',j.get('created',0)),k) for k,j in yt_downloads.items() if j['state'] in ('done','error') and j.get('_stage')=='terminal' and not j.get('_unrecoverable')),reverse=True)
         for _,k in old[self.MAX_HISTORY:]:
             try:self.remove(k);yt_downloads.pop(k,None)
             except OSError:pass
@@ -2515,7 +2557,7 @@ def yt_safe_error(exc):
         'Загрузка с авторизацией не удалась. Проверьте доступность ролика, профиль браузера и актуальность yt-dlp.',
         'Авторизация отключена на ПК. Включите её и повторите загрузку.',
         'Видео недоступно','Видео не получено','MP4 не получен; проверьте FFmpeg',
-        'Сохранённый исходник повреждён','Сохранённое видео не найдено','Сохранённое видео изменилось',
+        'Сохранённый исходник повреждён','Сохранённое видео не найдено','Сохранённое видео изменилось','Метаданные исходника повреждены','Некорректный сохранённый исходник','Не удалось подготовить MP4. Исходник сохранён; повторите обработку.',
         'Недостаточно места для новых загрузок',
         'Объединение видео и звука остановлено: FFmpeg не записывает данные.',
         'Загрузка остановлена: нет активности загрузчика.',
@@ -2567,7 +2609,8 @@ def restore_youtube():
                     try:storage.require(job['output_root'])
                     except (ValueError,OSError):
                         yt_journal.fail(key,job,'Папка результата недоступна. Подключите диск и повторите сохранение.');continue
-                if stage in ('ready','committing'):
+                if stage=='downloaded':yt_journal.verified_source(key,row)
+                elif stage in ('ready','committing'):
                     yt_journal.verified_ready(key,row)
                 elif row.get('auth_granted'):
                     job.update(state='error',phase='error',error='Сессия авторизации не сохраняется. Подтвердите разрешение и повторите загрузку.',auth_required=True)
@@ -2576,7 +2619,7 @@ def restore_youtube():
                     yt_journal.fail(key,job,'Автовосстановление приостановлено. Переключите режим или проверьте лицензию и повторите.');yt_refresh_stage(key,job);continue
                 job.update(state='queued',phase='recovered',recovered=True,percent=99 if stage in ('ready','committing') else 0,restart_count=job.get('restart_count',0)+1)
                 yt_journal.update(key,job,auth_granted=False)
-                if stage not in ('ready','committing'):yt_journal.clean(key)
+                if stage not in ('downloaded','ready','committing'):yt_journal.clean(key)
                 pending.append((job.get('created',0),key))
             except (ValueError,OSError,KeyError,TypeError,OverflowError):
                 # Unparseable records and their private media are left untouched.
@@ -2596,7 +2639,8 @@ def yt_has_busy(include_transfer=True):
 
 def yt_public(key,job):
     return {**{k:v for k,v in job.copy().items() if k not in ('folder','path','output_root') and not k.startswith('_')},'id':key,
-            'retained':job.get('_stage') in ('ready','committing'),'retryable':job['state']=='error' and not job.get('cancel') and not job.get('_unrecoverable'),
+            'destination':job.get('output_root'),'retained_source':job.get('_stage')=='downloaded',
+            'retained':job.get('_stage') in ('downloaded','ready','committing'),'retryable':job['state']=='error' and not job.get('cancel') and not job.get('_unrecoverable'),
             'can_cancel':job['state'] in ('queued','running') and not job.get('cancel') and job.get('phase')!='saving' and job.get('_stage')!='committing',
             'removable':job.get('_stage')=='terminal' and job['state'] in ('done','error') and not job.get('_unrecoverable'),
             'cancelled':job['state']=='error' and bool(job.get('cancel')),
@@ -2613,7 +2657,7 @@ def yt_queue_loop():
                 if not job or job['state']!='queued':continue
                 job.update(state='running',phase='download')
                 yt_refresh_stage(key,job)
-                if job['_stage'] not in ('ready','committing'):
+                if job['_stage'] not in ('downloaded','ready','committing'):
                     yt_journal.update(key,job,'fetching');job['_stage']='fetching'
                 else:yt_journal.update(key,job)
             try:
@@ -2621,7 +2665,7 @@ def yt_queue_loop():
                     yt_journal.publish(key,job)
                 else:
                     with yt_queue_lock:
-                        if yt_journal.stats()['ready_bytes']>=yt_journal.MAX_READY_BYTES:raise ValueError('Недостаточно места для новых загрузок')
+                        if job['_stage']!='downloaded' and yt_journal.stats()['ready_bytes']>=yt_journal.MAX_READY_BYTES:raise ValueError('Недостаточно места для новых загрузок')
                         if job.get('cancel'):raise InterruptedError('Скачивание отменено')
                     work=yt_journal.work(key);work.mkdir(exist_ok=True)
                     if work.is_symlink():raise ValueError('Недопустимая папка задания')
@@ -2652,7 +2696,7 @@ def yt_enqueue(items,quality,delivery,auth_generation=None):
         if not isinstance(item,dict) or not isinstance(item.get('id'),str) or not re.fullmatch(r'[A-Za-z0-9_-]{11}',item['id']):raise ValueError('Некорректная ссылка YouTube')
         clean.append((item['id'],''.join(c for c in str(item.get('title') or '') if c.isprintable()).strip()[:180] or 'Видео YouTube · '+item['id']))
     yt_engine()
-    keys=[];output_root=str(storage.chosen('downloads'))
+    keys=[];output_root=str(storage.require(storage.chosen('downloads')))
     with yt_queue_lock:
         active=sum(j['state'] in ('queued','running') for j in yt_downloads.values())
         if active+len(clean)>yt_journal.MAX_ACTIVE:raise ValueError('Очередь заполнена (500 задач). Дождитесь завершения.')
@@ -2681,10 +2725,13 @@ def yt_retry_failed(ids,auth_generation=None):
                 if not old or old['state']!='error' or old.get('_unrecoverable'):continue
                 # Old editor callers can still request a new import; retry retains their ID.
                 row=yt_journal.read(key);job=yt_journal.snapshot(old)
-                for field in ('cancel','error','auth_required'):job.pop(field,None)
+                for field in ('cancel','error','auth_required','finished'):job.pop(field,None)
                 stage=row['stage']
-                if stage in ('ready','committing'):
-                    job.update(state='queued',phase='recovered',percent=99)
+                if stage in ('downloaded','ready','committing'):
+                    # An unpublished file can be saved to the newly selected folder.
+                    # Never redirect a possibly already committed publication.
+                    if stage!='committing':job['output_root']=str(storage.require(storage.chosen('downloads')))
+                    job.update(state='queued',phase='recovered',percent=0 if stage=='downloaded' else 99)
                     grant=None
                 else:
                     yt_engine();job.update(state='queued',phase='queued',percent=0,output_root=str(storage.chosen('downloads')),created=time.time())
@@ -2703,18 +2750,24 @@ def yt_worker(key,ident,quality):
         opts={'cachedir':str(ALPHA_PROFILE/'cache'/'yt-dlp'),'quiet':True,'noplaylist':True,'format':f'bestvideo{cap}+bestaudio/best{cap}','merge_output_format':'mkv','socket_timeout':25,
               'retries':0,'fragment_retries':1,'extractor_retries':0,'concurrent_fragment_downloads':1,'skip_unavailable_fragments':False,'sleep_interval_requests':1,'sleep_interval':2}
         opts['ffmpeg_location']=yt_ffmpeg_location(folder)
-        info,attempt_dir=yt_download_with_retry(job,ident,folder,opts)
-        path=attempt_dir/(ident+'.mp4')
-        candidates=[p for p in attempt_dir.glob(ident+'.*') if p.is_file() and p.stem==ident and p.suffix in ('.mkv','.mp4','.webm','.mov','.flv','.3gp')]
-        if not candidates: raise ValueError('Видео не получено')
-        source=candidates[0]
+        if job.get('_stage')=='downloaded':
+            source,info=yt_journal.verified_source(key,yt_journal.read(key))
+        else:
+            info,attempt_dir=yt_download_with_retry(job,ident,folder,opts)
+            candidates=[p for p in attempt_dir.glob(ident+'.*') if p.is_file() and not p.is_symlink() and p.stem==ident and p.suffix.lower() in ('.mkv','.mp4','.webm','.mov','.flv','.3gp','.m4v','.ts','.avi') and p.stat().st_size>0]
+            if not candidates: raise ValueError('Видео не получено')
+            # yt-dlp's merged id.mkv is preferred to incidental alternate containers.
+            source=sorted(candidates,key=lambda p:(p.suffix.lower()!='.mkv',p.suffix.lower()!='.mp4',-p.stat().st_size,p.name))[0]
+            job['_media_obtained']=True
+            yt_journal.capture_source(key,job,source,info)
+        path=source
         formats=info.get('requested_formats') or [info]
         video=next((f for f in formats if f.get('vcodec') not in (None,'none')),info)
         audio=next((f for f in formats if f.get('acodec') not in (None,'none')), {})
         vc=str(video.get('vcodec','')); ac=str(audio.get('acodec',''))
         # MP4 supports H.264, VP9 and AV1; modern Chromium can decode these.
         copy_video=vc.startswith(('avc1','h264','vp9','vp09','av01','av1'))
-        if source!=path or not copy_video or not ac.startswith(('mp4a','aac')):
+        if source.suffix.lower()!='.mp4' or not copy_video or not ac.startswith(('mp4a','aac')):
             target=folder/(ident+'.compatible.mp4')
             cmd=[opts['ffmpeg_location'],'-hide_banner','-loglevel','error','-y','-i',str(source),'-map','0:v:0','-map','0:a:0?']
             cmd+=['-c:v','copy'] if copy_video else ['-c:v','libx264','-preset','fast','-crf','15','-pix_fmt','yuv420p']
@@ -2770,8 +2823,9 @@ def yt_worker(key,ident,quality):
                     code,err=convert(trial)
                     encoder_registry.record(ff,codec,code==0,err.decode(errors='replace'))
                     if not code:break
-            if code: raise RuntimeError(err.decode(errors='replace')[-1500:])
-            source.unlink();target.replace(path)
+            if code: raise RuntimeError('Не удалось подготовить MP4. Исходник сохранён; повторите обработку.')
+            if not target.is_file() or not target.stat().st_size:raise ValueError('MP4 не получен; проверьте FFmpeg')
+            path=target
         if job.get('cancel'): raise RuntimeError('Скачивание отменено')
         if not path.is_file() or not path.stat().st_size: raise ValueError('MP4 не получен; проверьте FFmpeg')
         name=media_filename(info.get('title') or job.get('title') or ident,title=True)
@@ -2783,8 +2837,10 @@ def yt_worker(key,ident,quality):
         with yt_queue_lock:job['_stage']='ready'
         yt_journal.publish(key,job)
     finally:
-        # Work directories contain incomplete fragments only; ready media is separate.
-        if folder.parent==yt_journal.work(key) and not folder.is_symlink():shutil.rmtree(folder,ignore_errors=True)
+        # Only the journal cleans terminal jobs. A complete source survives all
+        # automatic processing/save failures, including application restart.
+        if not job.get('_media_obtained') and job.get('_stage') not in ('downloaded','ready','committing') and folder.parent==yt_journal.work(key) and not folder.is_symlink():
+            shutil.rmtree(folder,ignore_errors=True)
 
 ref_cache={}
 ref_lock=threading.Lock()
@@ -4022,10 +4078,12 @@ class Handler(SimpleHTTPRequestHandler):
             for kind,entries in (('export',[(k,j.copy()) for k,j in list(jobs.items()) if isinstance(j,dict)]),
                                  ('preview',previews),('youtube',[(k,j.copy()) for k,j in list(yt_downloads.items()) if isinstance(j,dict)])):
                 active=[item for item in entries if item[1].get('state') in ('running','queued')]
-                recent=[item for item in entries if item[1].get('state') not in ('running','queued')][-100:]
+                recent=[item for item in entries if item[1].get('state') not in ('running','queued')]
+                if kind=='youtube':recent=sorted(recent,key=lambda item:item[1].get('finished',item[1].get('created',0)),reverse=True)[:100]
+                else:recent=recent[-100:][::-1]
                 for key,job in active+recent:
                     label={'export':'Экспорт','preview':'Превью','youtube':'YouTube'}[kind]
-                    rows.append({'id':key,'kind':kind,'name':str((job.get('filename') if job.get('state')=='done' else None) or job.get('display_name') or job.get('name') or job.get('title') or label+' '+key[:8])[:260],'state':job.get('state'),'percent':job.get('percent',0),'phase':(yt_phase_label(job) if kind=='youtube' else str(job.get('phase','')))[:160],'saved_path':job.get('saved_path'),'cancel':bool(job.get('cancel')),'cancelled':bool(job.get('cancelled') or (kind=='youtube' and job.get('cancel') and job.get('state')=='error')),'can_cancel':yt_public(key,job)['can_cancel'] if kind=='youtube' else bool(job.get('can_cancel')),'error':str(job.get('error',''))[:500],'encoder':job.get('encoder'),'fps':job.get('fps'),'eta':job.get('eta'),'cache_hit':bool(job.get('cache_hit')),'source_available':kind=='export' and job.get('state') in ('running','queued') and bool(job.get('source_file')) and not job.get('cancel'),'source_start':job.get('source_start',0),'waiting_upload':bool(job.get('waiting_upload')),'uploading':bool(job.get('uploading')),'upload_percent':job.get('upload_percent',0),'upload_bytes':job.get('upload_bytes',0),'upload_total':job.get('upload_total',0),'retryable':yt_public(key,job)['retryable'] if kind=='youtube' else bool(job.get('retryable') and job.get('retry_expires',0)>time.time()),'retained':kind=='youtube' and job.get('_stage') in ('ready','committing'),'removable':kind=='youtube' and yt_public(key,job)['removable'],'indeterminate':kind=='youtube' and yt_public(key,job)['indeterminate'],'retry_expires':job.get('retry_expires',0),'output_missing':bool(job.get('state')=='done' and kind in ('export','youtube') and job.get('saved_path') and not storage.file_available(job['saved_path']))})
+                    rows.append({'id':key,'kind':kind,'name':str((job.get('filename') if job.get('state')=='done' else None) or job.get('display_name') or job.get('name') or job.get('title') or label+' '+key[:8])[:260],'state':job.get('state'),'percent':job.get('percent',0),'phase':(yt_phase_label(job) if kind=='youtube' else str(job.get('phase','')))[:160],'saved_path':job.get('saved_path'),'cancel':bool(job.get('cancel')),'cancelled':bool(job.get('cancelled') or (kind=='youtube' and job.get('cancel') and job.get('state')=='error')),'can_cancel':yt_public(key,job)['can_cancel'] if kind=='youtube' else bool(job.get('can_cancel')),'error':str(job.get('error',''))[:500],'encoder':job.get('encoder'),'fps':job.get('fps'),'eta':job.get('eta'),'cache_hit':bool(job.get('cache_hit')),'source_available':kind=='export' and job.get('state') in ('running','queued') and bool(job.get('source_file')) and not job.get('cancel'),'source_start':job.get('source_start',0),'waiting_upload':bool(job.get('waiting_upload')),'uploading':bool(job.get('uploading')),'upload_percent':job.get('upload_percent',0),'upload_bytes':job.get('upload_bytes',0),'upload_total':job.get('upload_total',0),'retryable':yt_public(key,job)['retryable'] if kind=='youtube' else bool(job.get('retryable') and job.get('retry_expires',0)>time.time()),'destination':job.get('output_root') if kind=='youtube' else None,'retained_source':kind=='youtube' and job.get('_stage')=='downloaded','retained':kind=='youtube' and job.get('_stage') in ('downloaded','ready','committing'),'removable':kind=='youtube' and yt_public(key,job)['removable'],'indeterminate':kind=='youtube' and yt_public(key,job)['indeterminate'],'retry_expires':job.get('retry_expires',0),'output_missing':bool(job.get('state')=='done' and kind in ('export','youtube') and not storage.file_available(job.get('saved_path','')))})
             return self.reply(200,{'jobs':rows,'parallel_video_jobs':1,'sleep_guard':dict(sleep_guard_state)})
         if path=='/api/power/status':
             if not (self.local_only() or self.tail_ok()) or self.headers.get('Sec-Fetch-Site') not in (None,'same-origin','none'): return self.reply(403,{'error':'Только с ПК или разрешённого Tailscale'})
@@ -4064,14 +4122,15 @@ class Handler(SimpleHTTPRequestHandler):
             if path=='/api/yt/auth':return self.reply(200,yt_auth_status(self.local_only()))
             if path=='/api/yt/queue':
                 with yt_queue_lock:
-                    rows=[yt_public(k,j) for k,j in yt_downloads.items() if j.get('delivery')=='pc']
+                    rows=[yt_public(k,j) for k,j in sorted(yt_downloads.items(),key=lambda kv:(kv[1].get('state') not in ('queued','running'),-kv[1].get('finished',kv[1].get('created',0))))]
                 return self.reply(200,{'jobs':rows})
             job=yt_downloads.get(path.split('/')[-1])
             if not job: return self.reply(404,{'error':'Задание не найдено'})
             if path.startswith('/api/yt/file/'):
-                if job['state']!='done' or not storage.file_available(job['path']): return self.reply(404,{'error':'Файл ещё не готов или удалён'})
-                with open(job['path'],'rb') as f:
-                    self.send_response(200); self.send_header('Content-Type','video/mp4'); self.send_header('Content-Disposition',content_disposition(job.get('filename') or job['name'])); self.send_header('Content-Length',str(job['size'])); self.end_headers()
+                saved=job.get('saved_path') or job.get('path')
+                if job['state']!='done' or not storage.file_available(saved): return self.reply(404,{'error':'Файл ещё не готов или удалён'})
+                with open(saved,'rb') as f:
+                    self.send_response(200); self.send_header('Content-Type','video/mp4'); self.send_header('Content-Disposition',content_disposition(Path(saved).name)); self.send_header('Content-Length',str(os.fstat(f.fileno()).st_size)); self.end_headers()
                     try: shutil.copyfileobj(f,self.wfile)
                     except (BrokenPipeError,ConnectionResetError): pass
                 return
